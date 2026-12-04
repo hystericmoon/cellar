@@ -11,3 +11,5 @@ tests/fakebin/no_clock
 dist/
 Cellar.app/
 .DS_Store
+PROGRESS.md
+linkedin/
