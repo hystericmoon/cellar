@@ -1,0 +1,35 @@
+name: windows-build
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "windows/**"
+      - "cellar.py"
+      - "ui.html"
+      - "fonts/**"
+      - ".github/workflows/windows-build.yml"
+  pull_request:
+    paths:
+      - "windows/**"
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - name: Install Inno Setup
+        run: choco install innosetup -y --no-progress
+      - name: Build Cellar for Windows
+        shell: pwsh
+        run: |
+          .\windows\build-app.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Cellar-Windows
+          retention-days: 14
+          path: |
+            dist/Cellar-Setup.exe
+            dist/Cellar-Windows.zip

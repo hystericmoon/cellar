@@ -23,16 +23,24 @@
 // Appearance, applied before first paint. Settings live in localStorage (dv-theme, dv-matchos, dv-glass, dv-kind).
 window.APPEARANCE = (function () {
   const de = document.documentElement, get = k => { try { return localStorage.getItem("dv-" + k); } catch (e) { return null; } };
-  const inApp = new URLSearchParams(location.search).has("app"), mq = matchMedia("(prefers-color-scheme: dark)");
+  const qs = new URLSearchParams(location.search);
+  const inApp = qs.has("app");
+  const isWin = qs.get("os") === "win" || /\bWin/i.test(navigator.platform || navigator.userAgent);
+  const noMica = qs.get("mica") === "0";
+  const mq = matchMedia("(prefers-color-scheme: dark)");
   function apply() {
     const chosen = get("theme") || "graphite", match = get("matchos") === "1";
-    de.dataset.theme = match && !mq.matches ? "daylight" : (match && chosen === "daylight" ? "graphite" : chosen);
+    const active = match && !mq.matches ? "daylight" : (match && chosen === "daylight" ? "graphite" : chosen);
+    de.dataset.theme = active;
     de.classList.toggle("glass", get("glass") !== "0");
     de.classList.toggle("nokind", get("kind") === "0");
     de.classList.toggle("in-app", inApp);
+    de.classList.toggle("win", isWin);
+    de.classList.toggle("no-mica", noMica);
+    try { window.chrome && window.chrome.webview && window.chrome.webview.postMessage({type:"theme", dark: active !== "daylight", glass: get("glass") !== "0"}); } catch(e) {}
   }
   apply(); mq.addEventListener("change", apply);
-  return { apply, inApp };
+  return { apply, inApp, isWin };
 })();
 </script>
 <style>
@@ -67,7 +75,7 @@ html.nokind :is(.k-violet,.k-pink,.k-amber,.k-orange,.k-green,.k-lime,.k-teal,.k
 *{box-sizing:border-box}
 [hidden]{display:none!important}
 html,body{margin:0;height:100%;overflow:hidden}
-body{background:var(--bg);color:var(--text);font:14px/1.45 "Geist","Geist Sans",-apple-system,BlinkMacSystemFont,"SF Pro Text","Inter",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+body{background:var(--bg);color:var(--text);font:14px/1.45 "Geist","Geist Sans",-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI Variable","Segoe UI","Inter",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
 button,input,select{font:inherit;color:inherit}
 :focus-visible{outline:2px solid var(--ring);outline-offset:2px;border-radius:6px}
 .app{display:grid;grid-template-columns:248px 1fr;grid-template-rows:minmax(0,1fr);height:100vh}
@@ -458,10 +466,21 @@ html.glass .toast:not(.err){color:var(--text)}
 html.glass dialog::backdrop{background:rgba(0,0,0,.35);-webkit-backdrop-filter:blur(3px);backdrop-filter:blur(3px)}
 html.glass dialog .dbody{background:color-mix(in srgb,var(--bg) 70%,transparent)}
 html.in-app aside{padding-top:46px}
+html.in-app.win aside{padding-top:16px}
 html.in-app.glass,html.in-app.glass body{background:transparent}
 html.in-app.glass aside{background:color-mix(in srgb,var(--side) 38%,transparent);border-right-color:color-mix(in srgb,var(--text) 10%,transparent)}
+html.in-app.win.no-mica.glass,html.in-app.win.no-mica.glass body{background:var(--bg)}
+html.in-app.win.no-mica.glass aside{background:var(--side);border-right-color:var(--line)}
 html.in-app.glass aside .devrow,html.in-app.glass aside .device{background:color-mix(in srgb,var(--panel) 55%,transparent)}
 html.in-app.glass main{background:var(--bg)}
+html.in-app.win .brand,html.in-app.win .toolbar{-webkit-app-region:drag;app-region:drag}
+html.in-app.win .toolbar :is(button,input,select,a,.crumbs,.seg,.search,.winctrls){-webkit-app-region:no-drag;app-region:no-drag}
+.winctrls{display:none;align-items:center;gap:2px;margin-left:4px;flex:none}
+html.in-app.win .winctrls{display:flex}
+.winctrls button{width:34px;height:30px;border:0;border-radius:7px;background:none;color:var(--muted);display:grid;place-items:center;cursor:pointer;padding:0;transition:background-color .12s,color .12s}
+.winctrls button:hover{background:var(--hover);color:var(--text)}
+.winctrls button.win-close:hover{background:#c42b1c;color:#fff}
+.winctrls svg{width:11px;height:11px}
 </style>
 </head>
 <body>
@@ -493,6 +512,11 @@ html.in-app.glass main{background:var(--bg)}
       <button class="btn primary" id="addBtn" type="button" aria-haspopup="menu" aria-expanded="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4M6 10l6-6 6 6M4 20h16"/></svg>Add<span aria-hidden="true" style="margin-left:2px;opacity:.8">▾</span></button>
       <input type="file" id="fileInput" multiple hidden>
       <input type="file" id="folderInput" webkitdirectory multiple hidden>
+      <div class="winctrls" id="winCtrls" aria-label="Window controls">
+        <button type="button" id="winMin" aria-label="Minimize" title="Minimize"><svg viewBox="0 0 12 12" stroke="currentColor" stroke-width="1.2"><path d="M2 6h8"/></svg></button>
+        <button type="button" id="winMax" aria-label="Maximize" title="Maximize"><svg id="winMaxSvg" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2"><rect x="2" y="2" width="8" height="8" rx="1"/></svg></button>
+        <button type="button" id="winClose" class="win-close" aria-label="Close" title="Close to tray"><svg viewBox="0 0 12 12" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg></button>
+      </div>
     </div>
     <div class="hint" id="hint" hidden></div>
     <div id="panes">
@@ -598,10 +622,61 @@ html.in-app.glass main{background:var(--bg)}
 </dialog>
 <script>
 const T = "__TOKEN__", HOME = "__HOME__";
+const IS_WIN = APPEARANCE.isWin, HOST = IS_WIN ? "PC" : "Mac", EXPLORER = IS_WIN ? "File Explorer" : "Finder";
+const K = IS_WIN
+  ? { mod: "Ctrl+", alt: "Alt+", up: "Alt+↑", down: "Enter", del: "Del", newDir: "Ctrl+Alt+N", move: "Ctrl+Alt+V", copy: "Ctrl+C", cut: "Ctrl+X", paste: "Ctrl+V", undo: "Ctrl+Z", dup: "Ctrl+D", find: "Ctrl+F", split: "Ctrl+\\", save: "Ctrl+S", all: "Ctrl+A" }
+  : { mod: "⌘", alt: "⌥", up: "⌘↑", down: "⌘↓", del: "⌘⌫", newDir: "⌥⌘N", move: "⌥⌘V", copy: "⌘C", cut: "⌘X", paste: "⌘V", undo: "⌘Z", dup: "⌘D", find: "⌘F", split: "⌘\\", save: "⌘S", all: "⌘A" };
+const shortHost = p => String(p || "").replace(/^([A-Za-z]:\\Users\\[^\\]+|\/(?:Users|home)\/[^/]+)/, "~");
 const $ = s => document.querySelector(s);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const store = { get(k){ try { return localStorage.getItem("dv-"+k) } catch(e){ return null } },
                 set(k,v){ try { localStorage.setItem("dv-"+k, v) } catch(e){} } };
+if (IS_WIN) {
+  $("#upBtn").title = `Up one folder (${K.up})`;
+  $("#newFolderBtn").title = `New folder (${K.newDir})`;
+  $("#mirrorBtn").setAttribute("aria-label", `Mirror the phone screen on your ${HOST}`);
+  $("#splitBtn").title = `Two panes (${K.split})`;
+  $("#selTrash").title = `Move to Trash (${K.del})`;
+  $("#selSave").lastChild.textContent = `Save to ${HOST}`;
+  $("#vSave").textContent = `Save to ${HOST}`;
+  $("#wifi .hint").textContent = `Your phone and ${HOST} need to be on the same Wi-Fi network. You only pair once; after that Cellar reconnects by itself.`;
+}
+if (APPEARANCE.inApp && IS_WIN) {
+  const sendWin = action => { try { window.chrome.webview.postMessage({type:"win", action}); } catch(e) {} };
+  $("#winMin").onclick = () => sendWin("min");
+  $("#winMax").onclick = () => sendWin("max");
+  $("#winClose").onclick = () => sendWin("close");
+  try {
+    window.chrome && window.chrome.webview && window.chrome.webview.addEventListener("message", ev => {
+      const d = ev.data || {};
+      if (d.type === "winstate") {
+        $("#winMax").title = d.maximized ? "Restore" : "Maximize";
+        $("#winMax").setAttribute("aria-label", d.maximized ? "Restore" : "Maximize");
+        $("#winMaxSvg").innerHTML = d.maximized
+          ? '<path d="M3.5 4h5.5v5.5H3.5z"/><path d="M5 4V2.5h5.5V8H9"/>'
+          : '<rect x="2" y="2" width="8" height="8" rx="1"/>';
+      }
+    });
+  } catch(e) {}
+}
+async function pickFolder(prompt) {
+  if (window.chrome && window.chrome.webview) {
+    return new Promise((resolve, reject) => {
+      const id = "pf_" + Date.now() + "_" + Math.random().toString(36).slice(2);
+      const onMsg = ev => {
+        const d = ev.data || {};
+        if (d.type === "pickfolder_done" && d.id === id) {
+          window.chrome.webview.removeEventListener("message", onMsg);
+          if (d.error) reject(new Error(d.error));
+          else resolve(d.path ? {path: d.path} : {cancelled: true});
+        }
+      };
+      window.chrome.webview.addEventListener("message", onMsg);
+      window.chrome.webview.postMessage({type: "pickfolder", id, prompt});
+    });
+  }
+  return api("/api/pickfolder", {prompt}, {method: "POST"});
+}
 
 const I = {
   folder:'<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
@@ -672,8 +747,8 @@ async function api(path, params={}, opts={}) {
   const qs = new URLSearchParams(Object.assign(S.serial ? {s:S.serial} : {}, params)).toString();
   let r;
   try { r = await fetch(path + (qs ? "?"+qs : ""), Object.assign({}, opts, { headers: Object.assign({"X-Token":T}, opts.headers||{}) })); }
-  catch(e) { throw new Error(await serverAlive() ? (opts.body ? "Couldn't read it on your Mac. If it's in iCloud, download it first." : "Connection hiccup. Try again.")
-                                                : "Cellar has stopped. Start it again from Terminal or the launcher."); }
+  catch(e) { throw new Error(await serverAlive() ? (opts.body ? (IS_WIN ? "Couldn't read it on your PC. If it's cloud-only, download it first." : "Couldn't read it on your Mac. If it's in iCloud, download it first.") : "Connection hiccup. Try again.")
+                                                : `Cellar has stopped. Start it again from ${IS_WIN ? "the app or Start Cellar" : "Terminal or the launcher"}.`); }
   let j; try { j = await r.json(); } catch(e) { j = { error: r.statusText }; }
   if (!r.ok || j.error) throw new Error(j.error || r.statusText);
   return j;
@@ -751,14 +826,14 @@ function renderDevice(info) {
   if (info && info.storage) { const st = info.storage, pct = Math.round(st.used / st.total * 100);
     html += `<div class="meter"><div class="row"><span>Storage</span><b>${fmtSize(st.free)} free</b></div><div class="bar" role="img" aria-label="Storage ${pct} percent used"><i style="width:${pct}%"></i></div><div class="row"><span>${fmtSize(st.used)} of ${fmtSize(st.total)}</span></div></div>`; }
   if (usable.length > 1) html += `<label><span class="sr">Choose device</span><select id="devSel">${usable.map(d => `<option value="${esc(d.serial)}" ${d.serial===S.serial?"selected":""}>${esc(d.model || d.serial)} (${d.transport === "wifi" ? "Wi-Fi" : "USB"})</option>`).join("")}</select></label>`;
-  html += `<button class="btn full" type="button" id="finderBtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M12 4v14M8 9v1M16 9v1M8.5 14c1 .8 2.2 1.2 3.5 1.2s2.5-.4 3.5-1.2"/></svg>Show in Finder</button>`;
+  if (!IS_WIN) html += `<button class="btn full" type="button" id="finderBtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M12 4v14M8 9v1M16 9v1M8.5 14c1 .8 2.2 1.2 3.5 1.2s2.5-.4 3.5-1.2"/></svg>Show in Finder</button>`;
   if (!wifi && !cur.wifi_ready) html += `<button class="btn full" type="button" id="goWifi">${WIFI_SVG}Go wireless</button><p class="tiny">Turns on Wi-Fi access so you can unplug the cable. Stays on until the phone restarts.</p>`;
   if (wifi || cur.wifi_ready) html += `<button class="btn full quiet" type="button" id="wifiOff">Turn off Wi-Fi connection</button>`;
   box.innerHTML = html + "</div>";
   $("#devRow").onclick = () => { S.devOpen = !S.devOpen; $("#devRow").setAttribute("aria-expanded", S.devOpen); $("#devDetails").hidden = !S.devOpen; };
   const sel = $("#devSel"); if (sel) sel.onchange = () => { S.serial = sel.value; S.info = null; P2.path = null; loadInfo(); go(HOME); };
   const gw = $("#goWifi"); if (gw) gw.onclick = goWireless;
-  $("#finderBtn").onclick = showInFinder;
+  const fb = $("#finderBtn"); if (fb) fb.onclick = showInFinder;
   const off = $("#wifiOff"); if (off) off.onclick = async () => {
     try { await api("/api/wifi/disconnect", {s: wifi ? cur.serial : cur.wifi_serial}, {method:"POST"}); toast("Wi-Fi connection turned off"); refreshDevices(); }
     catch(e) { toast(e.message, {err:true}); } };
@@ -776,7 +851,7 @@ function renderState() {
   if (!S.adb) { c.innerHTML = `<div class="state"><div class="big">${svg("wrench")}</div><h1>One-time setup: Android tools</h1>
     <p>Cellar talks to your phone through Google's free Android platform tools (about 12 MB).</p>
     <button class="btn primary" type="button" id="adbGet">Download Android tools</button>
-    <p class="muted" style="margin-top:14px;font-size:13px">Prefer Homebrew? Run <code>brew install --cask android-platform-tools</code>, then reload this page.</p></div>`;
+    ${IS_WIN ? "" : '<p class="muted" style="margin-top:14px;font-size:13px">Prefer Homebrew? Run <code>brew install --cask android-platform-tools</code>, then reload this page.</p>'}</div>`;
     $("#adbGet").onclick = async () => { const b = $("#adbGet"); b.disabled = true; b.textContent = "Downloading…";
       try { await api("/api/tools/install", {tool:"adb"}, {method:"POST"}); toast("Android tools installed"); devSig = ""; refreshDevices(); }
       catch(e) { b.disabled = false; b.textContent = "Try again"; toast(e.message, {err:true}); } };
@@ -788,7 +863,7 @@ function renderState() {
     <p>You only need to do this once per phone.</p>
     <ol class="steps"><li>On the phone, open <b>Settings › About phone</b> and tap <b>Build number</b> 7 times to turn on Developer options.</li>
     <li>Go to <b>Settings › System › Developer options</b> and turn on <b>USB debugging</b>. On Samsung, Developer options is at the bottom of Settings.</li>
-    <li>Plug the phone into your Mac with a USB data cable. Some cheap cables only charge.</li>
+    <li>Plug the phone into your ${HOST} with a USB data cable. Some cheap cables only charge.</li>
     <li>Tap <b>Allow</b> on the phone when it asks. This page updates by itself.</li></ol>
     <div class="or"><span>or</span></div>
     <button class="btn" type="button" data-wifi="qr">${WIFI_SVG}Connect over Wi-Fi, no cable needed</button></div>`;
@@ -993,7 +1068,7 @@ function emptyState() {
   if (S.filter && S.mode === "folder") return stateHTML("search", "No matches", `Nothing in this folder matches “${esc(S.filter)}”. Press <kbd>Enter</kbd> to search the whole phone.`);
   if (S.mode === "search") return stateHTML("search", "Nothing found", `No file or folder on the phone has “${esc(S.query)}” in its name.`);
   if (S.mode === "recent") return stateHTML("clock", "Nothing new", "No files on the phone changed in the last 14 days.");
-  if (S.mode === "trash") return stateHTML("trash", "Trash is empty", `Items you delete in Cellar or Finder wait here for ${S.trashDays || 30} days, so you can put them back.`);
+  if (S.mode === "trash") return stateHTML("trash", "Trash is empty", IS_WIN ? `Items you delete in Cellar wait here for ${S.trashDays || 30} days, so you can put them back.` : `Items you delete in Cellar or Finder wait here for ${S.trashDays || 30} days, so you can put them back.`);
   return stateHTML("empty", "This folder is empty", "Drop files or folders here to copy them to the phone. On Android 11 and later, Android/data and Android/obb are blocked.");
 }
 
@@ -1022,7 +1097,7 @@ function render() {
       ${list.map((e, i) => { const k = kind(e); return `<tr data-row="${i}" class="${isCut(e) ? "cut" : ""}" ${e.dir && S.mode !== "trash" ? `data-drop="${esc(ep(e))}"` : ""} ${drag ? 'draggable="true"' : ""}><td class="ck">${cb(e, i)}</td><td><button type="button" class="name" data-i="${i}" aria-label="${esc(e.name)}${e.dir ? ", folder" : ""}${isCut(e) ? ", cut" : ""}"><span class="ico ${k === "folder" ? "folder" : ""} ${hueOf(e)}">${svg(k)}</span><span class="nm">${esc(e.name)}</span></button></td>
         ${where ? `<td class="where" title="${esc(parentOf(ep(e)))}">${esc(placeLabel(parentOf(ep(e))).replace(/^0$/, "Internal storage"))}</td>` : ""}
         <td class="num">${e.dir ? "—" : fmtSize(e.size)}</td><td class="date">${fmtDate(e.mtime)}</td>
-        <td class="act">${S.mode === "trash" ? `<button type="button" class="btn rowact" data-putback="${i}" aria-label="Put back ${esc(e.name)}">Put back</button>` : `<button type="button" class="btn rowact" data-save="${i}" aria-label="Save ${esc(e.name)} to Mac">Save to Mac</button>`}<button type="button" class="btn rowmore" data-more="${i}" aria-haspopup="menu" aria-label="More actions for ${esc(e.name)}">⋯</button></td></tr>`; }).join("")}
+        <td class="act">${S.mode === "trash" ? `<button type="button" class="btn rowact" data-putback="${i}" aria-label="Put back ${esc(e.name)}">Put back</button>` : `<button type="button" class="btn rowact" data-save="${i}" aria-label="Save ${esc(e.name)} to ${HOST}">Save to ${HOST}</button>`}<button type="button" class="btn rowmore" data-more="${i}" aria-haspopup="menu" aria-label="More actions for ${esc(e.name)}">⋯</button></td></tr>`; }).join("")}
       </tbody></table>`;
   }
   syncSel();
@@ -1046,7 +1121,7 @@ function syncSel() {
   if (n) { const picked = selected(), folders = picked.filter(e => e.dir).length, size = picked.reduce((a, e) => a + e.size, 0);
     $("#selText").textContent = `${n} selected` + (size ? ` · ${fmtSize(size)}` : "") + (folders ? ` · ${folders} folder${folders > 1 ? "s" : ""}` : "");
     $("#selAll").hidden = n === list.length;
-    $("#selSave").lastChild.textContent = S.mode === "trash" ? "Put back" : "Save to Mac";
+    $("#selSave").lastChild.textContent = S.mode === "trash" ? "Put back" : `Save to ${HOST}`;
     $("#selTrash").setAttribute("aria-label", S.mode === "trash" ? "Delete selected items immediately" : "Move selected items to Trash"); }
 }
 const selected = () => (S.visible || []).filter(e => S.sel.has(ep(e)));
@@ -1097,13 +1172,13 @@ $("#filter").addEventListener("keydown", e => {
   if (e.key === "Enter") { e.preventDefault(); const v = e.target.value.trim(); if (v.length >= 2) showSearch(v); else if (v) toast("Type at least 2 characters to search the whole phone."); }
   if (e.key === "Escape") { e.stopPropagation(); e.target.value = ""; S.filter = ""; if (S.mode === "search") go(S.path || HOME); else render(); renderHint(); $("#content").focus(); }
 });
-$("#filter").placeholder = "Search  ( ⌘F )";
+$("#filter").placeholder = `Search  ( ${K.find} )`;
 
 function renderHint() {
   const h = $("#hint"); let html = "";
   if (S.clip && S.clip.paths.length) {
     const n = S.clip.paths.length, what = n === 1 ? `“${esc(baseName(S.clip.paths[0]))}”` : `${n} items`;
-    html = `${svg(S.clip.mode === "cut" ? "folder" : "file")}<span>${what} ${S.clip.mode === "cut" ? "cut" : "copied"}. Open a folder and press <kbd>⌘V</kbd> to ${S.clip.mode === "cut" ? "move" : "paste"} ${n === 1 ? "it" : "them"}${S.clip.mode === "copy" ? ", or <kbd>⌥⌘V</kbd> to move" : ""}.</span><span class="grow"></span>${S.mode === "folder" ? `<button type="button" id="hintPaste">${S.clip.mode === "cut" ? "Move here" : "Paste here"}</button>` : ""}<button type="button" id="hintClear">Cancel</button>`;
+    html = `${svg(S.clip.mode === "cut" ? "folder" : "file")}<span>${what} ${S.clip.mode === "cut" ? "cut" : "copied"}. Open a folder and press <kbd>${K.paste}</kbd> to ${S.clip.mode === "cut" ? "move" : "paste"} ${n === 1 ? "it" : "them"}${S.clip.mode === "copy" ? `, or <kbd>${K.move}</kbd> to move` : ""}.</span><span class="grow"></span>${S.mode === "folder" ? `<button type="button" id="hintPaste">${S.clip.mode === "cut" ? "Move here" : "Paste here"}</button>` : ""}<button type="button" id="hintClear">Cancel</button>`;
   } else if (S.mode === "folder" && S.filter.trim().length >= 2) {
     html = `${svg("search")}<span>Showing matches in this folder. Press <kbd>Enter</kbd> to search the whole phone for “<b>${esc(S.filter.trim())}</b>”.</span>`;
   }
@@ -1138,34 +1213,34 @@ function entryMenu(list) {
   const one = list.length === 1 ? list[0] : null, files = list.filter(e => !e.dir);
   if (S.mode === "trash") return [
     {label: "Put back", key: "↩", run: () => putBack(list)},
-    {label: "Save to Mac", key: "⌘S", run: () => saveEntries(list)}, "-",
-    {label: "Delete immediately…", key: "⌘⌫", danger: true, run: () => deleteForever(list)}];
+    {label: `Save to ${HOST}`, key: K.save, run: () => saveEntries(list)}, "-",
+    {label: "Delete immediately…", key: K.del, danger: true, run: () => deleteForever(list)}];
   const items = [];
-  if (one) items.push({label: one.dir ? "Open" : previewable(one) ? "Preview" : "Open", key: one.dir ? "⌘↓" : "Space", run: () => open(one)});
-  if (one && !one.dir) items.push({label: "Open with Mac app", key: "", run: () => openOnMac(one)});
+  if (one) items.push({label: one.dir ? "Open" : previewable(one) ? "Preview" : "Open", key: one.dir ? K.down : "Space", run: () => open(one)});
+  if (one && !one.dir) items.push({label: `Open with ${HOST} app`, key: "", run: () => openOnMac(one)});
   if (S.mode !== "folder" && one) items.push({label: "Show in enclosing folder", key: "", run: () => go(parentOf(ep(one)), false, {focus: ep(one)})});
   if (one && one.dir) items.push(PINS.has(ep(one)) ? {label: "Remove from sidebar", key: "", run: () => PINS.remove(ep(one))} : {label: "Add to sidebar", key: "", run: () => PINS.add(ep(one))});
-  items.push({label: list.length > 1 ? `Save ${list.length} items to Mac` : "Save to Mac", key: "⌘S", run: () => saveEntries(list)}, "-",
-    {label: "Cut", key: "⌘X", run: () => setClip(list, "cut")},
-    {label: "Copy", key: "⌘C", run: () => setClip(list, "copy")},
-    {label: "Paste", key: "⌘V", disabled: !S.clip || S.mode !== "folder", run: () => pasteClip(false)},
-    {label: "Duplicate", key: "⌘D", run: () => duplicate(list)},
+  items.push({label: list.length > 1 ? `Save ${list.length} items to ${HOST}` : `Save to ${HOST}`, key: K.save, run: () => saveEntries(list)}, "-",
+    {label: "Cut", key: K.cut, run: () => setClip(list, "cut")},
+    {label: "Copy", key: K.copy, run: () => setClip(list, "copy")},
+    {label: "Paste", key: K.paste, disabled: !S.clip || S.mode !== "folder", run: () => pasteClip(false)},
+    {label: "Duplicate", key: K.dup, run: () => duplicate(list)},
     {label: list.length > 1 ? `Compress ${list.length} items` : "Compress", key: "", run: () => archiveOp(list, "zip")});
   if (one && !one.dir && /\.zip$/i.test(one.name)) items.push({label: "Extract here", key: "", run: () => archiveOp(list, "unzip")});
   if (P2.open && P2.path && S.mode === "folder") items.push({label: "Copy to other pane", key: "", run: () => phoneOp(list.map(e => Object.assign({}, e, {path: ep(e)})), P2.path, "copy").then(p2Refresh)},
     {label: "Move to other pane", key: "", run: () => phoneOp(list.map(e => Object.assign({}, e, {path: ep(e)})), P2.path, "move").then(p2Refresh)});
   items.push("-");
   if (one) items.push({label: "Rename", key: "F2", run: () => startRename(one)});
-  items.push({label: "Move to Trash", key: "⌘⌫", danger: true, run: () => trashEntries(list)});
+  items.push({label: "Move to Trash", key: K.del, danger: true, run: () => trashEntries(list)});
   return items;
 }
 function folderMenu() {
-  return [{label: "New folder", key: "⌥⌘N", run: newFolder},
-    {label: "Paste", key: "⌘V", disabled: !S.clip, run: () => pasteClip(false)},
-    {label: "Move here", key: "⌥⌘V", disabled: !S.clip, run: () => pasteClip(true)}, "-",
+  return [{label: "New folder", key: K.newDir, run: newFolder},
+    {label: "Paste", key: K.paste, disabled: !S.clip, run: () => pasteClip(false)},
+    {label: "Move here", key: K.move, disabled: !S.clip, run: () => pasteClip(true)}, "-",
     {label: "Add files…", key: "", run: () => $("#fileInput").click()},
     {label: "Add folder…", key: "", run: () => $("#folderInput").click()}, "-",
-    {label: "Select all", key: "⌘A", disabled: !(S.visible || []).length, run: selectAll},
+    {label: "Select all", key: K.all, disabled: !(S.visible || []).length, run: selectAll},
     {label: "Refresh", key: "", run: refresh}];
 }
 $("#content").addEventListener("contextmenu", e => {
@@ -1264,7 +1339,7 @@ function renderTransfers() {
       const eta = j.speed > 0 && j.total ? (j.total - j.done) / j.speed : 0;
       r2 = `<span>${j.total ? `${fmtSize(j.done)} of ${fmtSize(j.total)}` : ""}${j.items_total > 1 ? ` · ${j.items_done} of ${j.items_total}` : ""}${j.current ? ` · ${esc(j.current)}` : ""}</span><span>${j.speed > 1e5 ? fmtSize(j.speed) + "/s" : ""}${eta > 2 ? ` · ${fmtTime(eta)} left` : ""}</span>`; }
     else if (j.state === "done") { st = j.errors && j.errors.length ? `<span class="st err">${j.errors.length} failed</span>` : '<span class="st ok">Done ✓</span>';
-      r2 = j.result && j.result.dest && j.kind === "pull" ? `<span>${esc(j.result.dest.replace(/^.*\/(Downloads|Pictures)\//, "$1/"))}</span><button type="button" data-reveal="${esc(j.result.saved && j.result.saved.length === 1 ? j.result.saved[0] : j.result.dest)}">Show in Finder</button>` : ""; }
+      r2 = j.result && j.result.dest && j.kind === "pull" ? `<span>${esc(j.result.dest.replace(/^.*[\\/](Downloads|Pictures)[\\/]/, "$1/"))}</span><button type="button" data-reveal="${esc(j.result.saved && j.result.saved.length === 1 ? j.result.saved[0] : j.result.dest)}">Show in ${EXPLORER}</button>` : ""; }
     else if (j.state === "cancelled") st = "Cancelled";
     else st = '<span class="st err">Failed</span>';
     const errs = j.errors && j.errors.length ? `<details><summary>${j.errors.length === 1 ? esc(j.errors[0][1] || "Failed") : "See what failed"}</summary><ul>${j.errors.slice(0, 20).map(e => `<li>${esc(e[0] || "")}${e[0] ? ": " : ""}${esc(e[1])}</li>`).join("")}</ul></details>` : "";
@@ -1428,12 +1503,12 @@ async function saveEntries(list) {
     const job = await postJob(body); clearSel();
     trackJob(job, j => { if (j.state !== "done") return;
       const target = j.result.saved && j.result.saved.length === 1 ? j.result.saved[0] : j.result.dest;
-      toast(list.length === 1 ? `Saved “${baseName(target)}” to Downloads/Cellar` : `Saved ${j.result.saved.length} items`, {action: ["Show in Finder", () => api("/api/reveal", {path: target}, {method:"POST"})], ms: 8000}); });
+      toast(list.length === 1 ? `Saved “${baseName(target)}” to Downloads/Cellar` : `Saved ${j.result.saved.length} items`, {action: [`Show in ${EXPLORER}`, () => api("/api/reveal", {path: target}, {method:"POST"})], ms: 8000}); });
   } catch(e) { toast(e.message, {err:true}); }
 }
 async function openOnMac(e) {
-  const t = toast(`Opening “${e.name}” on your Mac…`, {ms: 120000});
-  try { await api("/api/openmac", {path: ep(e)}, {method:"POST"}); t.remove(); toast("Opened on your Mac. Changes you save there are copied back to the phone.", {ms: 8000}); }
+  const t = toast(`Opening “${e.name}” on your ${HOST}…`, {ms: 120000});
+  try { await api("/api/openmac", {path: ep(e)}, {method:"POST"}); t.remove(); toast(`Opened on your ${HOST}. Changes you save there are copied back to the phone.`, {ms: 8000}); }
   catch(err) { t.remove(); toast(err.message, {err:true}); }
 }
 
@@ -1502,7 +1577,7 @@ function renderP2() {
     <div class="p2list" data-drop="${esc(P2.path || "")}" role="listbox" aria-multiselectable="true" aria-label="Files in ${esc(P2.path ? placeLabel(P2.path) : "this folder")}">${
       P2.err ? `<div class="p2empty">${esc(P2.err)}</div>` : !P2.entries.length ? `<div class="p2empty">This folder is empty.</div>` :
       P2.entries.map((e, i) => `<button type="button" class="p2row${P2.sel.has(e.path) ? " on" : ""}" role="option" aria-selected="${P2.sel.has(e.path)}" data-i="${i}" draggable="true" ${e.dir ? `data-drop="${esc(e.path)}"` : ""}><span class="ico ${hueOf(e)}">${svg(kind(e))}</span><span class="nm">${esc(e.name)}</span><small>${e.dir ? "" : fmtSize(e.size)}</small></button>`).join("")}</div>
-    <div class="p2bar"><button class="btn" type="button" id="p2Copy" ${n && can ? "" : "disabled"} title="${can ? "Copy to " + esc(here) : ""}">← Copy</button><button class="btn" type="button" id="p2Move" ${n && can ? "" : "disabled"} title="${can ? "Move to " + esc(here) : ""}">← Move</button><button class="btn" type="button" id="p2Save" ${n ? "" : "disabled"}>Save to Mac</button></div>`;
+    <div class="p2bar"><button class="btn" type="button" id="p2Copy" ${n && can ? "" : "disabled"} title="${can ? "Copy to " + esc(here) : ""}">← Copy</button><button class="btn" type="button" id="p2Move" ${n && can ? "" : "disabled"} title="${can ? "Move to " + esc(here) : ""}">← Move</button><button class="btn" type="button" id="p2Save" ${n ? "" : "disabled"}>Save to ${HOST}</button></div>`;
   const nl = box.querySelector(".p2list"); if (nl) nl.scrollTop = top;
 }
 $("#pane2").addEventListener("click", e => {
@@ -1529,7 +1604,7 @@ $("#pane2").addEventListener("contextmenu", e => {
   openMenu([{label: ent.dir && l.length === 1 ? "Open" : "Preview", disabled: !(l.length === 1 && (ent.dir || previewable(ent))), run: () => ent.dir ? p2Go(ent.path) : preview(ent)},
     {label: "Copy to other pane", disabled: !can, run: () => phoneOp(l, S.path, "copy").then(p2Refresh)},
     {label: "Move to other pane", disabled: !can, run: () => phoneOp(l, S.path, "move").then(p2Refresh)},
-    {label: l.length > 1 ? `Save ${l.length} items to Mac` : "Save to Mac", run: () => saveEntries(l)}], e.clientX, e.clientY);
+    {label: l.length > 1 ? `Save ${l.length} items to ${HOST}` : `Save to ${HOST}`, run: () => saveEntries(l)}], e.clientX, e.clientY);
 });
 $("#pane2").addEventListener("dragstart", e => {
   const row = e.target.closest(".p2row"); if (!row) return;
@@ -1608,7 +1683,7 @@ async function startQr() {
       if (st.state === "pairing") wStatus("Phone found. Pairing…", "busy");
       else if (st.state === "connecting") wStatus("Paired. Connecting…", "busy");
       else if (st.state === "connected") { stopQr(true); connected(st.address); }
-      else if (st.state === "paired") { stopQr(true); wStatus("Paired, but your Mac can't find the phone's connect port yet. Open the IP address tab and enter the IP address & port shown under Wireless debugging.", "err"); }
+      else if (st.state === "paired") { stopQr(true); wStatus(`Paired, but your ${HOST} can't find the phone's connect port yet. Open the IP address tab and enter the IP address & port shown under Wireless debugging.`, "err"); }
       else if (st.state === "error") { stopQr(true); wStatus(st.message, "err"); }
     }, 1500);
   } catch(e) { wStatus(e.message, "err"); }
@@ -1653,10 +1728,10 @@ $("#shotBtn").onclick = async () => {
 async function renderBackup(token) {
   const r = await api("/api/backup"); if (token && S.loadToken !== token) return;
   S.backup = r; const st = r.settings;
-  const last = r.last ? `Last backup ${fmtDate(r.last)}` : "Never backed up from this Mac";
+  const last = r.last ? `Last backup ${fmtDate(r.last)}` : `Never backed up from this ${HOST}`;
   const what = r.count ? `${r.photos ? `${r.photos} photo${r.photos > 1 ? "s" : ""}` : ""}${r.photos && r.videos ? " and " : ""}${r.videos ? `${r.videos} video${r.videos > 1 ? "s" : ""}` : ""}` : "Everything is backed up";
   $("#content").innerHTML = `<div class="page">
-    <h1>Photo backup</h1><p class="lead">Copies new photos and videos to your Mac. Each run only copies what isn't there yet.</p>
+    <h1>Photo backup</h1><p class="lead">Copies new photos and videos to your ${HOST}. Each run only copies what isn't there yet.</p>
     <section class="panel" aria-labelledby="bkNow"><div class="row2"><div>
       <div class="bignum" id="bkNow">${what}${r.count ? `<small>${fmtSize(r.bytes)} new</small>` : ""}</div><div class="muted">${last}</div></div>
       <button class="btn primary" type="button" id="bkRun" ${r.count ? "" : "disabled"}>Back up now</button></div></section>
@@ -1664,8 +1739,8 @@ async function renderBackup(token) {
       ${r.sources.map(s => `<label class="${s.path ? "" : "off"}"><input type="checkbox" data-src="${esc(s.label)}" ${s.on ? "checked" : ""} ${s.path ? "" : "disabled"}><span>${esc(s.label)}<small>${s.path ? esc(s.path) : "Not on this phone"}</small></span></label>`).join("")}
     </div></section>
     <section class="panel" aria-labelledby="bkDest"><h2 id="bkDest">Where to save</h2>
-      <div class="pathbox"><code title="${esc(st.dest)}">${esc(st.dest.replace(/^\/(Users|home)\/[^/]+/, "~"))}</code><button class="btn" type="button" id="bkPick">Choose…</button><button class="btn" type="button" id="bkShow">Show in Finder</button></div>
-      <label class="toggle"><input type="checkbox" id="bkHeic" ${st.heic ? "checked" : ""}><span><b>Convert HEIC photos to JPG</b><small>Easier to open everywhere. Uses the converter built into macOS.</small></span></label>
+      <div class="pathbox"><code title="${esc(st.dest)}">${esc(shortHost(st.dest))}</code><button class="btn" type="button" id="bkPick">Choose…</button><button class="btn" type="button" id="bkShow">Show in ${EXPLORER}</button></div>
+      <label class="toggle"${IS_WIN ? " hidden" : ""}><input type="checkbox" id="bkHeic" ${st.heic ? "checked" : ""}><span><b>Convert HEIC photos to JPG</b><small>Easier to open everywhere. Uses the converter built into macOS.</small></span></label>
       <label class="toggle"><input type="checkbox" id="bkAuto" ${st.auto ? "checked" : ""}><span><b>Back up automatically when this phone connects</b><small>Works while Cellar is running, by cable or Wi-Fi. You'll get a notification when it's done.</small></span></label>
     </section></div>`;
   const save = async patch => { const cur = S.backup.settings;
@@ -1673,11 +1748,11 @@ async function renderBackup(token) {
     try { await postJSON("/api/backup/settings", body); renderBackup(); } catch(e) { toast(e.message, {err:true}); } };
   document.querySelectorAll("[data-src]").forEach(x => x.onchange = () => save({}));
   $("#bkHeic").onchange = () => save({}); $("#bkAuto").onchange = () => save({});
-  $("#bkPick").onclick = async () => { try { const p = await api("/api/pickfolder", {}, {method:"POST"}); if (p.path) save({dest: p.path}); } catch(e) { toast(e.message, {err:true}); } };
+  $("#bkPick").onclick = async () => { try { const p = await pickFolder("Choose where Cellar saves backups"); if (p.path) save({dest: p.path}); } catch(e) { toast(e.message, {err:true}); } };
   $("#bkShow").onclick = () => api("/api/reveal", {path: st.dest}, {method:"POST"}).catch(() => toast("That folder doesn't exist yet. It's created on the first backup."));
   $("#bkRun").onclick = async () => { $("#bkRun").disabled = true;
     try { const j = await api("/api/backup/run", {}, {method:"POST"}); if (j.nothing) return renderBackup();
-      trackJob(j, jj => { if (S.mode === "backup") renderBackup(); if (jj.state === "done") toast(`Backed up ${jj.items_done - jj.errors.length} items`, {action: ["Show in Finder", () => api("/api/reveal", {path: jj.result.dest}, {method:"POST"})]}); }); }
+      trackJob(j, jj => { if (S.mode === "backup") renderBackup(); if (jj.state === "done") toast(`Backed up ${jj.items_done - jj.errors.length} items`, {action: [`Show in ${EXPLORER}`, () => api("/api/reveal", {path: jj.result.dest}, {method:"POST"})]}); }); }
     catch(e) { toast(e.message, {err:true}); $("#bkRun").disabled = false; } };
 }
 
@@ -1690,15 +1765,15 @@ async function renderApps(token) {
     ${r.apps.length ? `<table><colgroup><col><col style="width:30%"><col style="width:120px"><col style="width:84px"><col style="width:190px"></colgroup>
     <thead><tr><th>Name</th><th>App ID</th><th class="num">Version</th><th class="num">Size</th><th><span class="sr">Actions</span></th></tr></thead><tbody>
     ${r.apps.map(a => `<tr><td><span class="name" style="cursor:default"><span class="ico">${svg("apk")}</span><span title="${esc(a.name)}">${esc(a.name)}</span></span></td><td class="where" title="${esc(a.pkg)}">${esc(a.pkg)}</td><td class="num" title="Version code ${esc(a.version || "")}">${esc(a.version || "—")}</td><td class="num">${a.size ? fmtSize(a.size) : "—"}</td>
-      <td class="act" style="opacity:1"><button class="btn" type="button" data-appsave="${esc(a.pkg)}">Save to Mac</button><button class="btn quiet rm" type="button" data-appdel="${esc(a.pkg)}" data-name="${esc(a.name)}">Uninstall</button></td></tr>`).join("")}
+      <td class="act" style="opacity:1"><button class="btn" type="button" data-appsave="${esc(a.pkg)}">Save to ${HOST}</button><button class="btn quiet rm" type="button" data-appdel="${esc(a.pkg)}" data-name="${esc(a.name)}">Uninstall</button></td></tr>`).join("")}
     </tbody></table>` : stateHTML("apk", "No apps installed", "Only apps you installed yourself are listed here.")}</div>`;
   $("#apkBtn").onclick = () => $("#apkInput").click();
   $("#apkInput").onchange = e => { installFiles([...e.target.files]); e.target.value = ""; };
   $("#content").querySelectorAll("[data-appsave]").forEach(b => b.onclick = async () => {
-    try { const j = await api("/api/apps/backup", {pkg: b.dataset.appsave}, {method:"POST"}); trackJob(j, jj => { if (jj.state === "done") toast(`Saved to Downloads/Cellar/Apps`, {action: ["Show in Finder", () => api("/api/reveal", {path: jj.result.saved[0]}, {method:"POST"})]}); }); }
+    try { const j = await api("/api/apps/backup", {pkg: b.dataset.appsave}, {method:"POST"}); trackJob(j, jj => { if (jj.state === "done") toast(`Saved to Downloads/Cellar/Apps`, {action: [`Show in ${EXPLORER}`, () => api("/api/reveal", {path: jj.result.saved[0]}, {method:"POST"})]}); }); }
     catch(e) { toast(e.message, {err:true}); } });
   $("#content").querySelectorAll("[data-appdel]").forEach(b => b.onclick = async () => {
-    if (!await confirmDialog(`Uninstall ${b.dataset.name}?`, "The app and its data are removed from the phone. Save the app to your Mac first if you might want it back.", "Uninstall", true)) return;
+    if (!await confirmDialog(`Uninstall ${b.dataset.name}?`, `The app and its data are removed from the phone. Save the app to your ${HOST} first if you might want it back.`, "Uninstall", true)) return;
     try { await api("/api/apps/uninstall", {pkg: b.dataset.appdel}, {method:"POST"}); toast(`Uninstalled ${b.dataset.name}`); renderApps(); } catch(e) { toast(e.message, {err:true}); } });
 }
 async function installFiles(files) {
@@ -1719,24 +1794,24 @@ async function renderMirror(msg) {
   const b = $("#mrBody");
   if (!tools.scrcpy) {
     b.innerHTML = `<p>Screen mirroring uses <b>scrcpy</b>, a free open-source tool. Cellar can download it for you, about 10 MB, one time.</p>
-      <div class="cbtns"><button class="btn primary" type="button" id="mrInstall">Download scrcpy</button><span class="muted" style="font-size:12.5px">or in Terminal: <code>brew install scrcpy</code></span></div>${msg ? `<p class="wstatus err"><span class="dot"></span><span>${esc(msg)}</span></p>` : ""}`;
+      <div class="cbtns"><button class="btn primary" type="button" id="mrInstall">Download scrcpy</button>${IS_WIN ? "" : '<span class="muted" style="font-size:12.5px">or in Terminal: <code>brew install scrcpy</code></span>'}</div>${msg ? `<p class="wstatus err"><span class="dot"></span><span>${esc(msg)}</span></p>` : ""}`;
     $("#mrInstall").onclick = async () => { $("#mrInstall").disabled = true; $("#mrInstall").textContent = "Downloading…";
       try { await api("/api/tools/install", {tool:"scrcpy"}, {method:"POST"}); renderMirror(); } catch(e) { renderMirror(e.message); } };
     return;
   }
   const droid = parseInt((S.info && S.info.android) || "0", 10), sv = tools.scrcpy_version || [], camOk = droid >= 12 && (!sv.length || sv[0] > 2 || (sv[0] === 2 && sv[1] >= 2));
-  const camWhy = droid && droid < 12 ? `Needs Android 12 or newer. This phone has Android ${droid}.` : (sv.length && !camOk ? "Needs scrcpy 2.2 or newer. Run “brew upgrade scrcpy”." : "");
+  const camWhy = droid && droid < 12 ? `Needs Android 12 or newer. This phone has Android ${droid}.` : (sv.length && !camOk ? (IS_WIN ? "Needs scrcpy 2.2 or newer." : "Needs scrcpy 2.2 or newer. Run “brew upgrade scrcpy”.") : "");
   b.innerHTML = `<div class="tabs" role="radiogroup" aria-label="What to show" style="grid-template-columns:1fr 1fr"><button type="button" role="radio" id="mrScreenTab" aria-checked="true" aria-selected="true">Phone screen</button><button type="button" role="radio" id="mrCamTab" aria-checked="false" aria-selected="false" ${camOk ? "" : "aria-disabled=\"true\""} title="${esc(camWhy)}">Phone camera${camOk ? "" : "<small>" + esc(camWhy) + "</small>"}</button></div>
-    <div id="mrScreen"><p class="muted">Shows the phone's screen in a window on your Mac. Use your mouse and keyboard to control it. Phone sound plays on the Mac (Android 11+).</p>
+    <div id="mrScreen"><p class="muted">Shows the phone's screen in a window on your ${HOST}. Use your mouse and keyboard to control it. Phone sound plays on the ${HOST} (Android 11+).</p>
     <label class="toggle"><input type="checkbox" id="mrOff"><span><b>Turn the phone's screen off</b><small>Keeps mirroring while saving battery and privacy.</small></span></label>
-    <label class="toggle"><input type="checkbox" id="mrRec"><span><b>Record to a video on your Mac</b><small>Saved in Downloads/Cellar when you close the window.</small></span></label>
-    <label class="toggle"><input type="checkbox" id="mrKbd"><span><b>Use the Mac keyboard as a real keyboard</b><small>Better for typing in any app, including games and non-English layouts.</small></span></label>
+    <label class="toggle"><input type="checkbox" id="mrRec"><span><b>Record to a video on your ${HOST}</b><small>Saved in Downloads/Cellar when you close the window.</small></span></label>
+    <label class="toggle"><input type="checkbox" id="mrKbd"><span><b>Use the ${HOST} keyboard as a real keyboard</b><small>Better for typing in any app, including games and non-English layouts.</small></span></label>
     <label class="toggle"><input type="checkbox" id="mrMute"><span><b>No sound</b><small>Keep the phone's audio on the phone.</small></span></label>
     </div>
-    <div id="mrCamera" hidden><p class="muted">Uses the phone's camera as a webcam in a window on your Mac. You can't control the phone while it's on.</p>
+    <div id="mrCamera" hidden><p class="muted">Uses the phone's camera as a webcam in a window on your ${HOST}. You can't control the phone while it's on.</p>
       <label class="field">Which camera<select id="mrFacing"><option value="back">Back camera</option><option value="front">Front (selfie) camera</option><option value="external">External camera (USB)</option></select></label>
       <label class="toggle"><input type="checkbox" id="mrMic"><span><b>Include the phone's microphone</b><small>Off by default, so nothing is recorded or heard unless you choose.</small></span></label>
-      <label class="toggle"><input type="checkbox" id="mrCamRec"><span><b>Record to a video on your Mac</b><small>Saved in Downloads/Cellar when you close the window.</small></span></label></div>
+      <label class="toggle"><input type="checkbox" id="mrCamRec"><span><b>Record to a video on your ${HOST}</b><small>Saved in Downloads/Cellar when you close the window.</small></span></label></div>
     <div class="cbtns"><span class="grow"></span><button class="btn primary" type="button" id="mrStart">Start mirroring</button></div>`;
   const pick = cam => { if (cam && !camOk) return toast(camWhy || "The camera isn't available on this phone.", {err:true});
     $("#mrScreen").hidden = cam; $("#mrCamera").hidden = !cam; $("#mrTitle").textContent = cam ? "Use the phone camera" : "Mirror the phone screen"; $("#mrStart").textContent = cam ? "Start camera" : "Start mirroring";
@@ -1787,7 +1862,7 @@ function stageFiles(stageId, files, title, dirs = []) {
     const base = lj.done;
     xhr.upload.onprogress = ev => { lj.done = base + ev.loaded; lj.speed = lj.done / Math.max(0.3, (Date.now() - t0) / 1000); };
     xhr.onload = () => xhr.status === 200 ? ok() : no(new Error((JSON.parse(xhr.responseText || "{}").error) || "Upload failed"));
-    xhr.onerror = () => no(new Error("Couldn't read “" + x.rel + "” on your Mac. If it's in iCloud, download it first."));
+    xhr.onerror = () => no(new Error(IS_WIN ? `Couldn't read “${x.rel}” on your PC. If it's cloud-only, download it first.` : `Couldn't read “${x.rel}” on your Mac. If it's in iCloud, download it first.`));
     xhr.onabort = () => no(new Error("cancelled"));
     xhr.send(x.file);
   });
@@ -1839,7 +1914,7 @@ main.addEventListener("drop", async e => {
   if (S.mode === "apps") return installFiles(plain);
   if (!entries.length) return upload(fromInput(plain), destDir);
   try { upload(await collectDropped(entries), destDir); }
-  catch(err) { toast("Couldn't read that folder on your Mac: " + err.message, {err:true}); }
+  catch(err) { toast(`Couldn't read that folder on your ${HOST}: ` + err.message, {err:true}); }
 });
 // Sidebar places accept drops from Finder too
 document.querySelector("aside").addEventListener("drop", async e => {
@@ -1867,7 +1942,7 @@ document.addEventListener("paste", e => {
   const force = Date.now() - altPaste < 600; altPaste = 0;
   if (files.length && !text.startsWith(CLIP_MARK)) { if (S.mode !== "folder") return toast("Open a folder first, then paste.", {err:true}); return upload(fromInput(files)); }
   if (S.clip) return pasteClip(force);
-  if (text && !text.startsWith(CLIP_MARK)) toast("Nothing to paste. Copy files in Cellar or Finder first.");
+  if (text && !text.startsWith(CLIP_MARK)) toast(`Nothing to paste. Copy files in Cellar or ${EXPLORER} first.`);
 });
 
 /* ---------- keyboard ---------- */
@@ -1878,18 +1953,18 @@ document.addEventListener("keydown", e => {
   if (typing) { if (e.key === "Escape" && document.activeElement.id === "filter") {} return; }
   const t = () => targets();
   if ((cmd && k === "f") || e.key === "/") { e.preventDefault(); $("#filter").focus(); $("#filter").select(); }
-  else if (cmd && e.key === "ArrowUp") { e.preventDefault(); goUp(); }
+  else if ((cmd && e.key === "ArrowUp") || (IS_WIN && e.altKey && e.key === "ArrowUp")) { e.preventDefault(); goUp(); }
   else if (e.key === "Backspace" && !cmd) { e.preventDefault(); goUp(); }
-  else if (cmd && (e.key === "ArrowDown" || k === "o")) { e.preventDefault(); const x = t(); if (x.length === 1) open(x[0]); }
+  else if ((cmd && (e.key === "ArrowDown" || k === "o")) || (IS_WIN && e.key === "Enter" && !cmd && S.sel.size === 1 && filesMode())) { e.preventDefault(); const x = t(); if (x.length === 1) open(x[0]); }
   else if (cmd && k === "a" && S.visible && S.visible.length && filesMode() || cmd && k === "a" && S.mode === "trash") { e.preventDefault(); selectAll(); }
   else if (cmd && e.altKey && e.code === "KeyV") { e.preventDefault(); altPaste = Date.now(); setTimeout(() => { if (altPaste) { altPaste = 0; pasteClip(true); } }, 120); }
-  else if (cmd && e.key === "Backspace") { e.preventDefault(); S.mode === "trash" ? deleteForever(t()) : filesMode() && trashEntries(t()); }
+  else if ((cmd && e.key === "Backspace") || e.key === "Delete") { e.preventDefault(); S.mode === "trash" ? deleteForever(t()) : filesMode() && trashEntries(t()); }
   else if (cmd && k === "z" && !e.shiftKey) { e.preventDefault(); undoLast(); }
   else if (cmd && e.key === "\\") { e.preventDefault(); setSplit(!P2.open); }
   else if (cmd && k === "d" && filesMode()) { e.preventDefault(); duplicate(t()); }
   else if (cmd && k === "s") { e.preventDefault(); if (filesMode() || S.mode === "trash") saveEntries(t()); }
   else if (cmd && e.altKey && e.code === "KeyN") { e.preventDefault(); newFolder(); }
-  else if (e.key === "F2" || (e.key === "Enter" && !cmd && S.sel.size === 1 && filesMode())) { const x = t(); if (x.length === 1 && filesMode()) { e.preventDefault(); startRename(x[0]); } }
+  else if (e.key === "F2" || (!IS_WIN && e.key === "Enter" && !cmd && S.sel.size === 1 && filesMode())) { const x = t(); if (x.length === 1 && filesMode()) { e.preventDefault(); startRename(x[0]); } }
   else if (e.key === " " && filesMode()) { const x = t(); if (x.length && !x[0].dir && previewable(x[0])) { e.preventDefault(); preview(x[0]); } }
   else if ((e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) && (filesMode() || S.mode === "trash")) {
     e.preventDefault(); const x = t(), f = document.activeElement, r = f.getBoundingClientRect();
@@ -1942,7 +2017,7 @@ function drawSpace(r) {
   const vol = root => root === HOME ? (S.info && S.info.storage) : (VOLS.find(v => v.path === root) || {}).storage;
   const st = vol(r.root);
   $("#content").innerHTML = `<div class="page">
-    <div class="row2"><div><h1>What’s taking space</h1><p class="muted" style="margin:4px 0 0">Scanned ${fmtDate(r.at)}. Save big files to your Mac, then move them to the Trash on the phone.</p></div>
+    <div class="row2"><div><h1>What’s taking space</h1><p class="muted" style="margin:4px 0 0">Scanned ${fmtDate(r.at)}. Save big files to your ${HOST}, then move them to the Trash on the phone.</p></div>
       <button class="btn" type="button" id="spAgain">Scan again</button></div>
     ${freeTabs("space")}${rootTabs(r.root, "data-sproot")}
     <section class="panel" aria-labelledby="spTot"><div class="bignum" id="spTot">${fmtSize(r.total)}<small>in ${r.files.toLocaleString()} files${st ? ` · ${fmtSize(st.free)} free of ${fmtSize(st.total)}` : ""}</small></div>
@@ -1955,7 +2030,7 @@ function drawSpace(r) {
         <button class="btn" type="button" data-spopen="${esc(f.path)}">Open “${esc(f.name)}”</button></div></details>`).join("")}
       ${r.loose.count ? `<div class="floose"><span>Files directly in ${esc(rootLabel(r.root))}</span><b>${fmtSize(r.loose.bytes)}</b></div>` : ""}</div></section>
     <section class="panel" aria-labelledby="spBig"><div class="row2"><h2 id="spBig">Biggest files</h2><span class="muted" id="spSelText" aria-live="polite">Tick files to clean up</span></div>
-      <div class="spbar"><button class="btn primary" type="button" id="spSaveTrash" disabled>Save to Mac, then move to Trash</button><button class="btn" type="button" id="spSave" disabled>Save to Mac</button><button class="btn" type="button" id="spTrashSel" disabled>Move to Trash</button></div>
+      <div class="spbar"><button class="btn primary" type="button" id="spSaveTrash" disabled>Save to ${HOST}, then move to Trash</button><button class="btn" type="button" id="spSave" disabled>Save to ${HOST}</button><button class="btn" type="button" id="spTrashSel" disabled>Move to Trash</button></div>
       <table><colgroup><col style="width:40px"><col><col style="width:17%"><col style="width:84px"><col style="width:80px"><col style="width:132px"></colgroup>
       <thead><tr><th class="ck"><input type="checkbox" class="sel" id="spAll" aria-label="Select all"></th><th>Name</th><th>Folder</th><th>Type</th><th class="num">Size</th><th>Modified</th></tr></thead><tbody>
       ${r.biggest.map((e, i) => `<tr data-sprow="${i}"><td class="ck"><input type="checkbox" class="sel" data-spsel="${i}" aria-label="Select ${esc(e.name)}"></td>
@@ -1978,7 +2053,7 @@ function drawSpace(r) {
 async function saveThenTrash(list, r) {
   if (!list.length) return;
   const n = list.length, sz = fmtSize(list.reduce((a, e) => a + e.size, 0));
-  if (!await confirmDialog(`Save ${n === 1 ? `“${list[0].name}”` : n + " files"} to your Mac, then move to Trash?`,
+  if (!await confirmDialog(`Save ${n === 1 ? `“${list[0].name}”` : n + " files"} to your ${HOST}, then move to Trash?`,
     `${sz} is copied to Downloads/Cellar first. Only files that copied without a problem are moved to the Trash on the phone, and you can put them back for 30 days.`, "Save, then move to Trash")) return;
   try {
     const job = await postJob({kind:"pull", into:`Large files ${stamp()}`, items: list.map(e => ({path: e.path}))});
@@ -2036,12 +2111,12 @@ function drawDupes(r, key) {
 PAGES.dupes = renderDupes;
 
 /* ---------- Export contacts, call history, calendar ---------- */
-const EXPORT_ITEMS = [["contacts","Contacts","Saved as .vcf (opens in Contacts on your Mac) and .csv (opens in Numbers or Excel)"],
+const EXPORT_ITEMS = [["contacts","Contacts", IS_WIN ? "Saved as .vcf (contacts) and .csv (opens in Excel)" : "Saved as .vcf (opens in Contacts on your Mac) and .csv (opens in Numbers or Excel)"],
   ["calls","Call history","Saved as .csv: date, name, number, type and length of each call"],
-  ["calendar","Calendar","Saved as .ics (opens in Calendar on your Mac)"]];
+  ["calendar","Calendar", IS_WIN ? "Saved as .ics (opens in Calendar or Outlook)" : "Saved as .ics (opens in Calendar on your Mac)"]];
 async function renderExport() {
   $("#content").innerHTML = `<div class="page"><h1>Export contacts, calls and calendar</h1>
-    <p class="lead">Makes copies on your Mac. Nothing on the phone is changed.</p>
+    <p class="lead">Makes copies on your ${HOST}. Nothing on the phone is changed.</p>
     <section class="panel" aria-labelledby="exWhat"><h2 id="exWhat">What to export</h2>
       ${EXPORT_ITEMS.map(([k, label, sub]) => `<label class="toggle"><input type="checkbox" data-ex="${k}" checked><span><b>${label}</b><small>${sub}</small></span></label>`).join("")}
       <div class="row2"><span class="muted">Saved in <code>Downloads/Cellar/Exports/${new Date().toLocaleDateString("en-CA")}</code></span><button class="btn primary" type="button" id="exGo">Export</button></div></section>
@@ -2053,7 +2128,7 @@ async function renderExport() {
       $("#exResult").innerHTML = `<section class="panel"><h2>Done</h2><ul class="exlist">${what.map(k => { const x = r.results[k]; return x.error
         ? `<li class="bad"><b>${esc(x.label)}</b><span>${esc(x.error)}</span></li>`
         : `<li><b>${esc(x.label)}</b><span>${x.count.toLocaleString()} ${k === "calendar" ? "event" : k === "calls" ? "call" : "contact"}${x.count === 1 ? "" : "s"} · ${x.files.map(esc).join(", ")}</span></li>`; }).join("")}</ul>
-        ${all.some(x => !x.error) ? `<div><button class="btn" type="button" id="exShow">Show in Finder</button></div>` : ""}</section>`;
+        ${all.some(x => !x.error) ? `<div><button class="btn" type="button" id="exShow">Show in ${EXPLORER}</button></div>` : ""}</section>`;
       const sh = $("#exShow"); if (sh) sh.onclick = () => api("/api/reveal", {path: r.folder}, {method:"POST"}).catch(e => toast(e.message, {err:true}));
     } catch(e) { toast(e.message, {err:true}); }
     b.disabled = false; b.textContent = "Export"; };
@@ -2073,8 +2148,8 @@ async function renderNotifications(token) {
   };
   const load = async () => { try { const r = await api("/api/notifications"); if (S.mode === "notifications") { draw(r); const t = $("#nfAlerts"); if (t && document.activeElement !== t) t.checked = r.alerts; } } catch(e) {} };
   $("#content").innerHTML = `<div class="page"><h1>Phone notifications</h1>
-    <p class="lead">Messages and alerts from the phone show here and as Mac notifications. Text stays on this Mac. To reply, tap Open on phone and type on the phone.</p>
-    <section class="panel"><label class="toggle"><input type="checkbox" id="nfAlerts"><span><b>Show phone notifications on the Mac</b><small>Keeps working in the background while Cellar runs. Off by default, because message text will appear on your Mac screen.</small></span></label></section>
+    <p class="lead">Messages and alerts from the phone show here and as ${IS_WIN ? "Windows" : "Mac"} notifications. Text stays on this ${HOST}. To reply, tap Open on phone and type on the phone.</p>
+    <section class="panel"><label class="toggle"><input type="checkbox" id="nfAlerts"><span><b>Show phone notifications on ${IS_WIN ? "this PC" : "the Mac"}</b><small>Keeps working in the background while Cellar runs. Off by default, because message text will appear on your ${HOST} screen.</small></span></label></section>
     <section class="panel" aria-labelledby="nfH"><h2 id="nfH">Latest</h2><div id="nfList" aria-live="polite"><p class="muted">Looking at the phone…</p></div></section></div>`;
   $("#nfAlerts").onchange = e => postJSON("/api/settings", {phone_alerts: e.target.checked}).catch(err => toast(err.message, {err:true}));
   $("#nfList").onclick = async e => { const b = e.target.closest("[data-nfopen]"); if (!b) return;
@@ -2092,10 +2167,10 @@ async function renderMessages(token) {
   const th = r.threads;
   if (!th.length) { $("#content").innerHTML = `<div class="page"><h1>Save text messages</h1><section class="panel">${stateHTML("chat", "No text messages found", "Messages from apps like WhatsApp or Signal aren’t stored in the phone’s text message database, so they can’t be saved here.")}</section></div>`; return; }
   $("#content").innerHTML = `<div class="page"><h1>Save text messages</h1>
-    <p class="lead">Makes a copy on your Mac. ${r.total.toLocaleString()} messages in ${th.length} conversation${th.length === 1 ? "" : "s"}.</p>
+    <p class="lead">Makes a copy on your ${HOST}. ${r.total.toLocaleString()} messages in ${th.length} conversation${th.length === 1 ? "" : "s"}.</p>
     <section class="panel" aria-labelledby="smFmt"><h2 id="smFmt">Format</h2>
       <label class="toggle"><input type="radio" name="smfmt" value="pdf" checked><span><b>PDF</b><small>Easy to read and share, grouped by conversation</small></span></label>
-      <label class="toggle"><input type="radio" name="smfmt" value="csv"><span><b>CSV spreadsheet</b><small>One row per message, opens in Numbers or Excel</small></span></label>
+      <label class="toggle"><input type="radio" name="smfmt" value="csv"><span><b>CSV spreadsheet</b><small>One row per message, opens in ${IS_WIN ? "Excel" : "Numbers or Excel"}</small></span></label>
       <label class="toggle"><input type="radio" name="smfmt" value="both"><span><b>Both</b></span></label></section>
     <section class="panel" aria-labelledby="smWho"><div class="row2"><h2 id="smWho">Conversations</h2><label class="check"><input type="checkbox" id="smAll" checked>Select all</label></div>
       <ul class="smlist">${th.map((t, i) => `<li><label><input type="checkbox" data-smkey="${esc(t.key)}" checked><span class="dpname"><b>${esc(t.name || t.number || "Unknown")}</b><small>${t.name ? esc(t.number) + " · " : ""}last message ${fmtDate(Math.floor(t.last / 1000))}</small></span><span class="muted">${t.count.toLocaleString()}</span></label></li>`).join("")}</ul>
@@ -2108,7 +2183,7 @@ async function renderMessages(token) {
   boxes().forEach(b => b.onchange = sync); $("#smAll").onchange = e => { boxes().forEach(b => b.checked = e.target.checked); sync(); }; sync();
   $("#smGo").onclick = async () => { const b = $("#smGo"); b.disabled = true; b.textContent = "Saving…";
     try { const x = await postJSON("/api/sms/export", {format: document.querySelector("[name=smfmt]:checked").value, threads: boxes().filter(b => b.checked).map(b => b.dataset.smkey)});
-      $("#smResult").innerHTML = `<section class="panel"><h2>Saved ${x.count.toLocaleString()} messages</h2><p class="muted" style="margin:0">${x.files.map(esc).join(", ")}</p>${x.note ? `<p class="note">${esc(x.note)}</p>` : ""}<div><button class="btn" type="button" id="smShow">Show in Finder</button></div></section>`;
+      $("#smResult").innerHTML = `<section class="panel"><h2>Saved ${x.count.toLocaleString()} messages</h2><p class="muted" style="margin:0">${x.files.map(esc).join(", ")}</p>${x.note ? `<p class="note">${esc(x.note)}</p>` : ""}<div><button class="btn" type="button" id="smShow">Show in ${EXPLORER}</button></div></section>`;
       $("#smShow").onclick = () => api("/api/reveal", {path: x.folder}, {method:"POST"}).catch(e => toast(e.message, {err:true}));
     } catch(e) { toast(e.message, {err:true}); }
     b.textContent = "Save"; sync(); };
@@ -2133,7 +2208,7 @@ async function renderExtras(token) {
     <section class="panel" aria-labelledby="xrDnd"><h2 id="xrDnd">Do Not Disturb</h2>${x.dnd == null ? `<p class="note">This phone didn’t report its Do Not Disturb setting, so it may not be controllable from here. You can still try.</p>` : ""}
       <div class="dndopts" role="radiogroup" aria-labelledby="xrDnd">${DND_OPTS.map(([k, label, sub]) => `<label class="toggle"><input type="radio" name="dnd" value="${k}" ${x.dnd === k ? "checked" : ""}><span><b>${label}</b><small>${sub}</small></span></label>`).join("")}</div>
       <p class="note" id="xrDndMsg" aria-live="polite"></p></section>
-    <section class="panel" aria-labelledby="xrClip"><label class="toggle"><input type="checkbox" id="xrClipOn" ${x.clipboard ? "checked" : ""}><span><b id="xrClip">Share the clipboard</b><small>Copy on the Mac, paste on the phone, and the other way round. Stops when you quit Cellar.</small></span></label><p class="note" id="xrClipMsg" aria-live="polite"></p></section>
+    <section class="panel" aria-labelledby="xrClip"><label class="toggle"><input type="checkbox" id="xrClipOn" ${x.clipboard ? "checked" : ""}><span><b id="xrClip">Share the clipboard</b><small>Copy on your ${HOST}, paste on the phone, and the other way round. Stops when you quit Cellar.</small></span></label><p class="note" id="xrClipMsg" aria-live="polite"></p></section>
     <section class="panel" aria-labelledby="xrScreen"><h2 id="xrScreen">Screen and camera</h2><div class="spbar">
       <button class="btn" type="button" data-xr="mirror">Mirror screen</button><button class="btn" type="button" data-xr="shot">Take a screenshot</button><button class="btn" type="button" data-xr="photo">Take a photo</button><button class="btn" type="button" data-xr="camera">Phone camera</button></div></section>
     </div></div></div>`;
@@ -2160,21 +2235,21 @@ PAGES.extras = renderExtras;
 
 /* ---------- Folder sync (two-way) ---------- */
 const SYNC = {preview: null, adding: false};
-const shortMac = p => p.replace(/^\/(Users|home)\/[^/]+/, "~");
+const shortMac = shortHost;
 async function renderSync(token) {
   const r = await api("/api/sync"); if (S.loadToken !== token) return;
   const pairs = r.pairs;
-  $("#content").innerHTML = `<div class="page"><div class="row2"><div><h1>Sync folders</h1><p class="muted" style="margin:4px 0 0">Keeps a folder on your Mac and a folder on the phone the same, both ways. Nothing is deleted for good: replaced or removed files go to the phone’s Trash or to <code>Downloads/Cellar/Sync versions</code> on your Mac.</p></div>
+  $("#content").innerHTML = `<div class="page"><div class="row2"><div><h1>Sync folders</h1><p class="muted" style="margin:4px 0 0">Keeps a folder on your ${HOST} and a folder on the phone the same, both ways. Nothing is deleted for good: replaced or removed files go to the phone’s Trash or to <code>Downloads/Cellar/Sync versions</code> on your ${HOST}.</p></div>
     <button class="btn primary" type="button" id="syAdd">Add folder pair</button></div>
     <div id="syForm" hidden></div><div id="syPreview"></div>
     ${pairs.length ? pairs.map(p => `<section class="panel" data-pair="${esc(p.id)}"><div class="row2"><div><h2>${esc(p.name)}</h2>
       <p class="muted" style="margin:2px 0 0"><span title="${esc(p.mac)}">${esc(shortMac(p.mac))}</span> ⇄ <span title="${esc(p.phone)}">${esc(placeLabel(rootOf(p.phone)))}${esc(p.phone.slice(rootOf(p.phone).length))}</span></p></div>
       <div class="spbar"><button class="btn primary" type="button" data-sypreview="${esc(p.id)}" ${p.busy ? "disabled" : ""}>${p.busy ? "Syncing…" : p.confirmed ? "Sync now" : "Review and sync"}</button><button class="btn quiet" type="button" data-syremove="${esc(p.id)}" data-name="${esc(p.name)}">Remove</button></div></div>
-      <p class="note">${p.last ? `Last sync ${fmtDate(p.last.at)}: ${p.last.pushed} to phone, ${p.last.pulled} to Mac${p.last.removed_mac + p.last.removed_phone ? `, ${p.last.removed_mac + p.last.removed_phone} removed` : ""}${p.last.conflicts ? `, ${p.last.conflicts} conflict${p.last.conflicts > 1 ? "s" : ""}` : ""}.` : "Not synced yet. You’ll see exactly what would change before anything happens."}</p>
+      <p class="note">${p.last ? `Last sync ${fmtDate(p.last.at)}: ${p.last.pushed} to phone, ${p.last.pulled} to ${HOST}${p.last.removed_mac + p.last.removed_phone ? `, ${p.last.removed_mac + p.last.removed_phone} removed` : ""}${p.last.conflicts ? `, ${p.last.conflicts} conflict${p.last.conflicts > 1 ? "s" : ""}` : ""}.` : "Not synced yet. You’ll see exactly what would change before anything happens."}</p>
       ${p.last_error ? `<p class="note bad">${esc(p.last_error)} Run it again to retry.</p>` : ""}
-      ${(p.conflicts || []).length ? `<div class="conflicts" role="group" aria-label="Conflicts in ${esc(p.name)}"><b>Changed on both sides (${p.conflicts.length})</b><p class="note" style="margin:2px 0 6px">The newer file kept its name. The older one is saved next to it, on both the Mac and the phone, so you can choose.</p>
+      ${(p.conflicts || []).length ? `<div class="conflicts" role="group" aria-label="Conflicts in ${esc(p.name)}"><b>Changed on both sides (${p.conflicts.length})</b><p class="note" style="margin:2px 0 6px">The newer file kept its name. The older one is saved next to it, on both the ${HOST} and the phone, so you can choose.</p>
         <ul>${p.conflicts.map(c => `<li><code>${esc(c.rel)}</code> → older version saved as <code>${esc(c.kept)}</code></li>`).join("")}</ul><button class="btn" type="button" data-sydismiss="${esc(p.id)}">Got it</button></div>` : ""}
-      <label class="toggle"><input type="checkbox" data-syauto="${esc(p.id)}" ${p.auto ? "checked" : ""} ${p.confirmed ? "" : "disabled"}><span><b>Sync automatically when this phone connects</b><small>${p.confirmed ? "If a sync would remove lots of files, Cellar pauses and asks you first." : "Available after the first sync."}</small></span></label></section>`).join("") : `<section class="panel" id="syEmpty">${stateHTML("sync", "No folders paired yet", "Pair a folder on your Mac with one on the phone, for example Documents, to keep them the same.")}</section>`}</div>`;
+      <label class="toggle"><input type="checkbox" data-syauto="${esc(p.id)}" ${p.auto ? "checked" : ""} ${p.confirmed ? "" : "disabled"}><span><b>Sync automatically when this phone connects</b><small>${p.confirmed ? "If a sync would remove lots of files, Cellar pauses and asks you first." : "Available after the first sync."}</small></span></label></section>`).join("") : `<section class="panel" id="syEmpty">${stateHTML("sync", "No folders paired yet", `Pair a folder on your ${HOST} with one on the phone, for example Documents, to keep them the same.`)}</section>`}</div>`;
   $("#syAdd").onclick = () => showSyncForm();
   document.querySelectorAll("[data-sypreview]").forEach(b => b.onclick = () => showSyncPreview(b.dataset.sypreview));
   document.querySelectorAll("[data-syauto]").forEach(b => b.onchange = () => postJSON("/api/sync/pairs/update", {id: b.dataset.syauto, auto: b.checked}).catch(e => { toast(e.message, {err:true}); b.checked = !b.checked; }));
@@ -2186,12 +2261,12 @@ async function renderSync(token) {
 function showSyncForm() {
   const f = $("#syForm"); f.hidden = false; const ad = $("#syAdd"); if (ad) ad.hidden = true; const em = $("#syEmpty"); if (em) em.hidden = true;
   f.innerHTML = `<section class="panel" aria-labelledby="syNew"><h2 id="syNew">New folder pair</h2>
-    <label class="field">Folder on your Mac<span class="pathbox"><input id="syMac" placeholder="~/Documents/Notes" autocomplete="off"><button class="btn" type="button" id="syMacPick">Choose…</button></span></label>
+    <label class="field">Folder on your ${HOST}<span class="pathbox"><input id="syMac" placeholder="${IS_WIN ? "~\\\\Documents\\\\Notes" : "~/Documents/Notes"}" autocomplete="off"><button class="btn" type="button" id="syMacPick">Choose…</button></span></label>
     <label class="field">Folder on the phone<span class="pathbox"><input id="syPhone" placeholder="${esc(HOME)}/Documents/Notes" autocomplete="off"><button class="btn" type="button" id="syPhonePick">Browse…</button></span></label>
     <div id="syBrowse" hidden></div>
     <div class="cbtns"><span class="grow"></span><button class="btn" type="button" id="syCancel">Cancel</button><button class="btn primary" type="button" id="syCreate">Next: see what would change</button></div></section>`;
   $("#syCancel").onclick = () => { f.hidden = true; f.innerHTML = ""; const ad = $("#syAdd"); if (ad) ad.hidden = false; const em = $("#syEmpty"); if (em) em.hidden = false; };
-  $("#syMacPick").onclick = async () => { try { const r = await api("/api/pickfolder", {prompt:"Choose the folder on your Mac to sync"}, {method:"POST"}); if (r.path) $("#syMac").value = r.path; } catch(e) { toast(e.message, {err:true}); } };
+  $("#syMacPick").onclick = async () => { try { const r = await pickFolder(`Choose the folder on your ${HOST} to sync`); if (r.path) $("#syMac").value = r.path; } catch(e) { toast(e.message, {err:true}); } };
   $("#syPhonePick").onclick = () => browsePhone($("#syPhone").value.replace(/\/+$/, "").replace(/\/[^/]*$/, "") || HOME);
   $("#syCreate").onclick = async () => { const b = $("#syCreate"); b.disabled = true;
     try { const p = await postJSON("/api/sync/pairs", {mac: $("#syMac").value.trim(), phone: $("#syPhone").value.trim().replace(/\/+$/, "")}); f.hidden = true; await renderSync(S.loadToken); showSyncPreview(p.id); }
@@ -2208,13 +2283,13 @@ async function browsePhone(path) {
     box.querySelector("[data-bpick]").onclick = () => { $("#syPhone").value = path; box.hidden = true; };
   } catch(e) { box.innerHTML = `<p class="note bad">${esc(e.message)}</p>`; }
 }
-const SY_OPS = [["push","Copy to the phone"],["pull","Copy to your Mac"],["conflict","Changed on both sides: keep both"],["rm_phone","Remove from the phone (goes to its Trash)"],["rm_mac","Remove from your Mac (goes to Sync versions)"]];
+const SY_OPS = [["push","Copy to the phone"],["pull",`Copy to your ${HOST}`],["conflict","Changed on both sides: keep both"],["rm_phone","Remove from the phone (goes to its Trash)"],["rm_mac",`Remove from your ${HOST} (goes to Sync versions)`]];
 async function showSyncPreview(id) {
   const box = $("#syPreview"); box.innerHTML = `<section class="panel"><div class="spinner" style="margin:6px auto"></div><p class="muted" style="text-align:center;margin:0">Comparing the two folders…</p></section>`; box.scrollIntoView({block:"nearest"});
   try { const r = await api("/api/sync/preview", {id}); const n = Object.values(r.counts).reduce((a, b) => a + b, 0), first = !r.pair.confirmed;
     box.innerHTML = `<section class="panel" aria-labelledby="syPv"><h2 id="syPv">${first ? "First sync: here’s what would happen" : "Changes to sync"} for “${esc(r.pair.name)}”</h2>
       ${first ? `<p class="note">Nothing has been copied or changed yet. Check the list, then choose Sync.</p>` : ""}
-      ${n ? `<ul class="pvlist">${SY_OPS.filter(([op]) => r.counts[op]).map(([op, label]) => `<li><details><summary><b>${r.counts[op]}</b> ${label}</summary><ul>${r.items.filter(i => i.op === op).map(i => `<li><code>${esc(i.rel)}</code>${i.op === "conflict" ? ` <small>(${i.winner === "mac" ? "Mac" : "phone"} is newer)</small>` : i.size ? ` <small>${fmtSize(i.size)}</small>` : ""}</li>`).join("")}</ul></details></li>`).join("")}</ul>
+      ${n ? `<ul class="pvlist">${SY_OPS.filter(([op]) => r.counts[op]).map(([op, label]) => `<li><details><summary><b>${r.counts[op]}</b> ${label}</summary><ul>${r.items.filter(i => i.op === op).map(i => `<li><code>${esc(i.rel)}</code>${i.op === "conflict" ? ` <small>(${i.winner === "mac" ? HOST : "phone"} is newer)</small>` : i.size ? ` <small>${fmtSize(i.size)}</small>` : ""}</li>`).join("")}</ul></details></li>`).join("")}</ul>
         ${r.more ? `<p class="note">…and ${r.more} more.</p>` : ""}<p class="note">${fmtSize(r.bytes)} to copy. ${r.in_sync} file${r.in_sync === 1 ? " is" : "s are"} already the same.</p>`
         : `<p>Everything is already in sync (${r.in_sync} file${r.in_sync === 1 ? "" : "s"}).</p>`}
       ${r.skipped.length ? `<div class="conflicts"><b>Skipped (${r.skipped.length})</b><ul>${r.skipped.map(s => `<li><code>${esc(s.rel)}</code>: ${esc(s.why)}</li>`).join("")}</ul></div>` : ""}
@@ -2240,7 +2315,7 @@ async function renderHome(token) {
   const sub = homeSub(info, wifi);
   const st = info && info.storage, sp = SPACE.cache[S.serial + "|" + HOME];
   const what = bk && bk.count ? `${bk.photos ? `${bk.photos} photo${bk.photos > 1 ? "s" : ""}` : ""}${bk.photos && bk.videos ? " and " : ""}${bk.videos ? `${bk.videos} video${bk.videos > 1 ? "s" : ""}` : ""}` : "";
-  const since = bk && bk.last ? `since your last backup on ${new Date(bk.last * 1000).toLocaleDateString(undefined, {day:"numeric", month:"long"})}` : "not backed up to this Mac yet";
+  const since = bk && bk.last ? `since your last backup on ${new Date(bk.last * 1000).toLocaleDateString(undefined, {day:"numeric", month:"long"})}` : `not backed up to this ${HOST} yet`;
   // Storage: the scan's breakdown by type when one has run, otherwise used against free.
   let bar = "", legend = "";
   if (st && sp) { const other = Math.max(0, st.used - sp.total);
@@ -2255,14 +2330,14 @@ async function renderHome(token) {
   const pairs = sy ? sy.pairs.length : 0;
   $("#content").innerHTML = `<div class="page">
     <div class="row2" style="align-items:flex-start"><div><h1>${esc(devName(info, cur))}</h1><p class="muted" id="hmSub" style="margin:4px 0 0">${esc(sub)}</p></div>
-      <div class="spbar"><button class="btn" type="button" id="hmFinder">Show in Finder</button>${!wifi && !cur.wifi_ready ? `<button class="btn" type="button" id="hmWifi">Go wireless</button>` : ""}</div></div>
+      <div class="spbar">${IS_WIN ? "" : '<button class="btn" type="button" id="hmFinder">Show in Finder</button>'}${!wifi && !cur.wifi_ready ? `<button class="btn" type="button" id="hmWifi">Go wireless</button>` : ""}</div></div>
     ${bk && bk.count ? `<div class="finding"><p><b>${what}</b> ${since}.</p><button class="btn primary" type="button" id="hmBackup">Back up now</button></div>` : ""}
     <div class="cols3">
       <section class="panel span2" aria-labelledby="hmSt"><div class="phead"><h2 id="hmSt">Storage</h2>${sp ? `<button class="linkbtn" type="button" data-go="space">Free up space</button>` : ""}</div>
         ${st ? `<div class="bignum">${fmtSize(st.free)}<small>free · ${fmtSize(st.used)} used of ${fmtSize(st.total)}</small></div>
         <div class="sbar" role="img" aria-label="${fmtSize(st.used)} used of ${fmtSize(st.total)}">${bar}</div>${legend}` : `<p class="muted">Storage isn’t known yet.</p>`}</section>
       <section class="panel qa" aria-labelledby="hmQa"><h2 id="hmQa">Quick actions</h2>
-        <button type="button" data-go="backup"><b>Back up photos</b><small>${bk ? (bk.count ? `${bk.count.toLocaleString()} new · ${fmtSize(bk.bytes)}` : "Everything is backed up") : "Copy new photos to your Mac"}</small></button>
+        <button type="button" data-go="backup"><b>Back up photos</b><small>${bk ? (bk.count ? `${bk.count.toLocaleString()} new · ${fmtSize(bk.bytes)}` : "Everything is backed up") : `Copy new photos to your ${HOST}`}</small></button>
         <button type="button" data-go="space"><b>Free up space</b><small>Big folders, big files and duplicates</small></button>
         <button type="button" data-go="export"><b>Export contacts and calendar</b><small>Contacts, call history and events</small></button>
         <button type="button" data-go="sync"><b>Sync a folder</b><small>${pairs ? `${pairs} folder pair${pairs > 1 ? "s" : ""}` : "No folders paired yet"}</small></button></section>
@@ -2273,11 +2348,11 @@ async function renderHome(token) {
       <section class="panel" aria-labelledby="hmRec"><div class="phead"><h2 id="hmRec">Recent</h2><button class="linkbtn" type="button" data-go="recent">See all</button></div>
         ${recent.length ? `<ul class="rlist">${recent.map(e => `<li><button type="button" data-open="${esc(parentOf(e.path))}" data-focus="${esc(e.path)}"><span class="ico ${hueOf(e)}">${svg(kind(e))}</span><span class="t"><b>${esc(e.name)}</b><small>${esc(placeLabel(parentOf(e.path)))} · ${fmtDate(e.mtime)}</small></span></button></li>`).join("")}</ul>` : `<p class="muted" style="margin:0">Nothing changed in the last 14 days.</p>`}</section>
     </div></div>`;
-  $("#hmFinder").onclick = showInFinder;
+  const hmf = $("#hmFinder"); if (hmf) hmf.onclick = showInFinder;
   const w = $("#hmWifi"); if (w) w.onclick = async () => { w.disabled = true; try { const r = await api("/api/wifi/enable", {}, {method:"POST"}); toast(`Wireless is on at ${r.address}. You can unplug the cable whenever you like.`, {ms:8000}); refreshDevices(); } catch(e) { toast(e.message, {err:true}); w.disabled = false; } };
   const b = $("#hmBackup"); if (b) b.onclick = async () => { b.disabled = true;
     try { const j = await api("/api/backup/run", {}, {method:"POST"}); if (j.nothing) return renderHome(S.loadToken);
-      trackJob(j, jj => { if (S.mode === "home") renderHome(S.loadToken); if (jj.state === "done") toast(`Backed up ${jj.items_done - jj.errors.length} items`, {action: ["Show in Finder", () => api("/api/reveal", {path: jj.result.dest}, {method:"POST"})]}); }); }
+      trackJob(j, jj => { if (S.mode === "home") renderHome(S.loadToken); if (jj.state === "done") toast(`Backed up ${jj.items_done - jj.errors.length} items`, {action: [`Show in ${EXPLORER}`, () => api("/api/reveal", {path: jj.result.dest}, {method:"POST"})]}); }); }
     catch(e) { toast(e.message, {err:true}); b.disabled = false; } };
 }
 PAGES.home = renderHome;
@@ -2297,24 +2372,24 @@ async function renderSettings(token) {
   let s = {}; try { s = await api("/api/settings"); } catch(e) {}
   if (S.loadToken !== token) return;
   const chosen = store.get("theme") || "graphite", on = k => store.get(k) !== "0";
-  const tog = (id, title, note, checked) => `<label class="toggle"><input type="checkbox" id="${id}" ${checked ? "checked" : ""}><span><b>${title}</b><small>${note}</small></span></label>`;
-  $("#content").innerHTML = `<div class="page"><div><h1>Settings</h1><p class="muted" style="margin:4px 0 0">Appearance applies to this window${APPEARANCE.inApp ? " and the menu bar app" : ""}.</p></div>
+  const tog = (id, title, note, checked, hide) => `<label class="toggle"${hide ? " hidden" : ""}><input type="checkbox" id="${id}" ${checked ? "checked" : ""}><span><b>${title}</b><small>${note}</small></span></label>`;
+  $("#content").innerHTML = `<div class="page"><div><h1>Settings</h1><p class="muted" style="margin:4px 0 0">Appearance applies to this window${APPEARANCE.inApp ? (IS_WIN ? " and the system tray app" : " and the menu bar app") : ""}.</p></div>
     <section class="panel" aria-labelledby="stTheme"><h2 id="stTheme">Theme</h2>
       <div class="themes" role="radiogroup" aria-labelledby="stTheme">${THEMES.map(([id, name, note, c]) => `<button type="button" class="theme" role="radio" data-theme-pick="${id}" aria-checked="${id === chosen}">
         <span class="pv" aria-hidden="true" style="background:${c[0]};border-color:${c[3]}"><span style="background:${c[1]};border-right:1px solid ${c[3]}"><i style="width:14px;height:14px;border-radius:4px;background:${c[6]}"></i><i style="width:80%;background:${c[5]}"></i><i style="width:60%;background:${c[5]};opacity:.6"></i><i style="width:70%;background:${c[5]};opacity:.6"></i></span>
         <span><i style="width:55%;height:7px;background:${c[4]}"></i><span style="flex:1;border-radius:6px;background:${c[2]};border:1px solid ${c[3]};display:flex;align-items:flex-end;justify-content:flex-end;padding:6px"><i style="width:34px;height:12px;border-radius:4px;background:${c[6]}"></i></span></span></span>
         <b>${name}</b><small>${note}</small></button>`).join("")}</div>
-      ${tog("stGlass", "Liquid Glass", APPEARANCE.inApp ? "The sidebar shows your desktop through frosted glass, and menus, dialogs and the transfers panel float on glass, like other macOS apps." : "Menus, dialogs, toasts and the transfers panel float on frosted glass. In the Cellar Mac app the sidebar turns to glass too.", on("glass"))}
-      ${tog("stMatch", "Match macOS", "Switch to Daylight when your Mac is in light mode, and back when it’s dark.", store.get("matchos") === "1")}
+      ${tog("stGlass", "Liquid Glass", APPEARANCE.inApp ? (IS_WIN ? "The sidebar shows your desktop through frosted glass, and menus, dialogs and the transfers panel float on glass." : "The sidebar shows your desktop through frosted glass, and menus, dialogs and the transfers panel float on glass, like other macOS apps.") : `Menus, dialogs, toasts and the transfers panel float on frosted glass. In the Cellar ${IS_WIN ? "Windows" : "Mac"} app the sidebar turns to glass too.`, on("glass"))}
+      ${tog("stMatch", IS_WIN ? "Match Windows" : "Match macOS", IS_WIN ? "Switch to Daylight when Windows is in light mode, and back when it’s dark." : "Switch to Daylight when your Mac is in light mode, and back when it’s dark.", store.get("matchos") === "1")}
       ${tog("stKind", "Colour by kind", "Folders, file icons and sidebar icons take the colour of what they hold: Camera violet, Pictures pink, Downloads amber and so on.", on("kind"))}</section>
     <div class="cols2"><div>
       <section class="panel" aria-labelledby="stPhone"><h2 id="stPhone">Phone</h2>
-        ${tog("stFinder", "Show the phone in Finder when it connects", "It appears under Locations, so Finder’s own copy, paste and drag work.", s.finder_auto)}
+        ${tog("stFinder", "Show the phone in Finder when it connects", "It appears under Locations, so Finder’s own copy, paste and drag work.", s.finder_auto, IS_WIN)}
         ${tog("stNotify", "Notifications", "Tell me when long transfers and backups finish.", s.notifications)}
-        ${tog("stPhoneAlerts", "Show phone notifications on the Mac", "Messages and alerts from the phone appear as Mac notifications. Needs Notifications above.", s.phone_alerts)}</section>
-      <section class="panel" aria-labelledby="stFiles"><h2 id="stFiles">Saved files</h2><div class="pathbox"><code>~/Downloads/Cellar</code><button class="btn" type="button" id="revealBtn">Show in Finder</button></div></section>
+        ${tog("stPhoneAlerts", `Show phone notifications on ${IS_WIN ? "this PC" : "the Mac"}`, `Messages and alerts from the phone appear as ${IS_WIN ? "Windows" : "Mac"} notifications. Needs Notifications above.`, s.phone_alerts)}</section>
+      <section class="panel" aria-labelledby="stFiles"><h2 id="stFiles">Saved files</h2><div class="pathbox"><code>${IS_WIN ? "Downloads\\\\Cellar" : "~/Downloads/Cellar"}</code><button class="btn" type="button" id="revealBtn">Show in ${EXPLORER}</button></div></section>
     </div><div>
-      <section class="panel" aria-labelledby="stKeys"><h2 id="stKeys">Shortcuts</h2><ul class="legend" style="grid-template-columns:1fr">${[["⌘C · ⌘X · ⌘V","Copy, cut, paste"],["⌥⌘V","Move here"],["⌘⌫","Move to Trash"],["⌘Z","Undo"],["F2","Rename"],["⌘D","Duplicate"],["⌥⌘N","New folder"],["Space","Preview"],["⌘F","Search the phone"]].map(([k, l]) => `<li><span>${l}</span><b>${k}</b></li>`).join("")}</ul></section>
+      <section class="panel" aria-labelledby="stKeys"><h2 id="stKeys">Shortcuts</h2><ul class="legend" style="grid-template-columns:1fr">${[[`${K.copy} · ${K.cut} · ${K.paste}`,"Copy, cut, paste"],[K.move,"Move here"],[K.del,"Move to Trash"],[K.undo,"Undo"],["F2","Rename"],[K.dup,"Duplicate"],[K.newDir,"New folder"],["Space","Preview"],[K.find,"Search the phone"]].map(([k, l]) => `<li><span>${l}</span><b>${k}</b></li>`).join("")}</ul></section>
     </div></div></div>`;
   document.querySelectorAll("[data-theme-pick]").forEach(b => b.onclick = () => { store.set("theme", b.dataset.themePick); APPEARANCE.apply();
     document.querySelectorAll("[data-theme-pick]").forEach(x => x.setAttribute("aria-checked", x === b)); });

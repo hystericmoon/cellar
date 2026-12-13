@@ -12,6 +12,7 @@ import json
 import math
 import mimetypes
 import os
+import pathlib
 import posixpath
 import re
 import secrets
@@ -25,13 +26,35 @@ import tempfile
 import threading
 import time
 import urllib.parse
+import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+IS_MAC = sys.platform == "darwin"
+IS_WIN = os.name == "nt"
+HOST_LABEL = "PC" if IS_WIN else "Mac"
 HOME_DIR = "/storage/emulated/0"
-SAVE_DIR = os.path.expanduser("~/Downloads/Cellar")
-TOKEN = os.environ.get("CELLAR_TOKEN") or secrets.token_urlsafe(24)  # the Mac app passes its own
+SAVE_DIR = os.path.abspath(os.path.expanduser("~/Downloads/Cellar"))
+if IS_WIN:
+    _LOCAL_APP = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~\\AppData\\Local")
+    SUPPORT_DIR = os.path.join(_LOCAL_APP, "Cellar")
+    CACHE_DIR = os.path.join(SUPPORT_DIR, "Cache")
+else:
+    SUPPORT_DIR = os.path.expanduser("~/Library/Application Support/Cellar")
+    CACHE_DIR = os.path.expanduser("~/Library/Caches/Cellar")
+TOOLS_DIR = os.path.join(SUPPORT_DIR, "tools")
+STAGE_ROOT = os.path.join(CACHE_DIR, "staging")
+THUMB_DIR = os.path.join(CACHE_DIR, "thumbs")
+TOKEN = os.environ.get("CELLAR_TOKEN") or secrets.token_urlsafe(24)  # the app wrapper passes its own
 CHUNK = 256 * 1024
+
+
+def _sp_kw(**kw):
+    """Hide flashing console windows when spawning background tools on Windows."""
+    if IS_WIN and "creationflags" not in kw:
+        kw["creationflags"] = subprocess.CREATE_NO_WINDOW
+    return kw
+
 
 mimetypes.add_type("image/heic", ".heic")
 mimetypes.add_type("image/webp", ".webp")
@@ -41,16 +64,23 @@ mimetypes.add_type("audio/ogg", ".opus")
 
 
 def find_adb():
+    exe = "adb.exe" if IS_WIN else "adb"
     candidates = [
         os.environ.get("ADB"),
         shutil.which("adb"),
-        "/opt/homebrew/bin/adb",
-        "/usr/local/bin/adb",
-        os.path.expanduser("~/Library/Android/sdk/platform-tools/adb"),
-        os.path.expanduser("~/Library/Application Support/Cellar/tools/platform-tools/adb"),
+        os.path.join(TOOLS_DIR, "platform-tools", exe),
     ]
+    if IS_WIN:
+        local_app = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~\\AppData\\Local")
+        candidates.append(os.path.join(local_app, "Android", "Sdk", "platform-tools", "adb.exe"))
+    else:
+        candidates += [
+            "/opt/homebrew/bin/adb",
+            "/usr/local/bin/adb",
+            os.path.expanduser("~/Library/Android/sdk/platform-tools/adb"),
+        ]
     for c in candidates:
-        if c and os.path.isfile(c) and os.access(c, os.X_OK):
+        if c and os.path.isfile(c) and (IS_WIN or os.access(c, os.X_OK)):
             return c
     return None
 
@@ -66,7 +96,7 @@ def adb(serial, *args, timeout=30, check=True, binary=False):
     if not ADB:
         raise AdbError("adb is not installed")
     cmd = [ADB] + (["-s", serial] if serial else []) + list(args)
-    p = subprocess.run(cmd, capture_output=True, timeout=timeout)
+    p = subprocess.run(cmd, capture_output=True, timeout=timeout, **_sp_kw())
     if check and p.returncode != 0:
         msg = (p.stderr or p.stdout).decode("utf-8", "replace").strip()
         raise AdbError(msg or "adb command failed")
@@ -231,7 +261,7 @@ def wifi_enable(serial):
     ip = next((a for i, a in candidates if i.startswith("wlan")), None) or next(
         (a for i, a in candidates if i != "lo" and not i.startswith(("rmnet", "ccmni", "dummy"))), None)
     if not ip:
-        raise AdbError("The phone isn't on Wi-Fi. Join the same network as your Mac and try again.")
+        raise AdbError(f"The phone isn't on Wi-Fi. Join the same network as your {HOST_LABEL} and try again.")
     adb(serial, "tcpip", "5555", timeout=15)
     addr = f"{ip}:5555"
     for _ in range(10):
@@ -239,7 +269,7 @@ def wifi_enable(serial):
         if adb_connect(addr, timeout=4):
             remember(addr)
             return addr
-    raise AdbError(f"Wireless is on, but your Mac can't reach {ip}. Are both on the same Wi-Fi?")
+    raise AdbError(f"Wireless is on, but your {HOST_LABEL} can't reach {ip}. Are both on the same Wi-Fi?")
 
 
 def wifi_pair(addr, code):
@@ -383,11 +413,6 @@ def push_from_mac(serial, local, remote_dir, name):
 
 # ---------------------------------------------------------------- config & paths
 
-IS_MAC = sys.platform == "darwin"
-SUPPORT_DIR = os.path.expanduser("~/Library/Application Support/Cellar")
-CACHE_DIR = os.path.expanduser("~/Library/Caches/Cellar")
-STAGE_ROOT = os.path.join(CACHE_DIR, "staging")
-THUMB_DIR = os.path.join(CACHE_DIR, "thumbs")
 TRASH_DIR = HOME_DIR + "/.CellarTrash"
 TRASH_DAYS = 30
 _cfg_lock = threading.Lock()
@@ -406,7 +431,7 @@ def load_cfg():
         except OSError:
             pass
     try:
-        with open(KNOWN_FILE) as f:
+        with open(KNOWN_FILE, encoding="utf-8") as f:
             d = json.load(f)
         return d if isinstance(d, dict) else {}
     except (OSError, ValueError):
@@ -419,7 +444,7 @@ def update_cfg(fn):
         fn(d)
         tmp = KNOWN_FILE + ".tmp"
         try:
-            with open(tmp, "w") as f:
+            with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(d, f, indent=1)
             os.replace(tmp, KNOWN_FILE)
         except OSError:
@@ -533,11 +558,17 @@ def adb_msg(out):
 
 
 def notify(title, message):
-    if not IS_MAC or not load_cfg().get("settings", {}).get("notifications", True):
+    if not load_cfg().get("settings", {}).get("notifications", True):
         return
-    esc_ = lambda s: s.replace("\\", "\\\\").replace('"', '\\"')
-    subprocess.Popen(["osascript", "-e", f'display notification "{esc_(message)}" with title "{esc_(title)}"'],
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if IS_MAC:
+        esc_ = lambda s: s.replace("\\", "\\\\").replace('"', '\\"')
+        subprocess.Popen(["osascript", "-e", f'display notification "{esc_(message)}" with title "{esc_(title)}"'],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    elif IS_WIN and os.environ.get("CELLAR_PARENT_PID", "").isdigit():
+        try:
+            print("CELLAR_NOTIFY:" + json.dumps({"title": title, "message": message}), flush=True)
+        except Exception:
+            pass
 
 
 # ---------------------------------------------------------------- jobs (transfer queue)
@@ -584,7 +615,7 @@ def check_cancel(j):
 
 def run_proc(j, cmd, on_tick=None, tick=0.6, timeout=6 * 3600):
     out_f = tempfile.TemporaryFile()
-    p = subprocess.Popen(cmd, stdout=out_f, stderr=subprocess.STDOUT)
+    p = subprocess.Popen(cmd, stdout=out_f, stderr=subprocess.STDOUT, **_sp_kw())
     j["_proc"] = p
     start = time.time()
     try:
@@ -1647,9 +1678,24 @@ def sms_html(msgs, title):
 
 
 def find_pdf_browser():
-    cands = [os.environ.get("CELLAR_CHROME", ""), "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-             "/Applications/Chromium.app/Contents/MacOS/Chromium", "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-             "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser", "/opt/pw-browsers/chromium"]
+    cands = [os.environ.get("CELLAR_CHROME", "")]
+    if IS_WIN:
+        pf = os.environ.get("ProgramFiles", r"C:\Program Files")
+        pfx = os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")
+        la = os.environ.get("LOCALAPPDATA", "")
+        cands += [
+            os.path.join(pfx, "Microsoft", "Edge", "Application", "msedge.exe"),
+            os.path.join(pf, "Microsoft", "Edge", "Application", "msedge.exe"),
+            os.path.join(pf, "Google", "Chrome", "Application", "chrome.exe"),
+            os.path.join(pfx, "Google", "Chrome", "Application", "chrome.exe"),
+            os.path.join(la, "Google", "Chrome", "Application", "chrome.exe") if la else "",
+            os.path.join(pf, "BraveSoftware", "Brave-Browser", "Application", "brave.exe"),
+        ]
+        cands += [shutil.which(n) or "" for n in ("msedge", "chrome", "brave")]
+        return next((c for c in cands if c and os.path.isfile(c)), None)
+    cands += ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+              "/Applications/Chromium.app/Contents/MacOS/Chromium", "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+              "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser", "/opt/pw-browsers/chromium"]
     cands += [shutil.which(n) or "" for n in ("google-chrome", "chromium", "chromium-browser")]
     return next((c for c in cands if c and os.access(c, os.X_OK)), None)
 
@@ -1662,7 +1708,8 @@ def html_to_pdf(html_path, pdf_path):
         if hasattr(os, "geteuid") and os.geteuid() == 0:
             cmd.append("--no-sandbox")
         try:
-            r = subprocess.run(cmd + ["file://" + urllib.parse.quote(html_path)], capture_output=True, timeout=120)
+            url = pathlib.Path(os.path.abspath(html_path)).as_uri()
+            subprocess.run(cmd + [url], capture_output=True, timeout=120, **_sp_kw())
             if os.path.exists(pdf_path) and os.path.getsize(pdf_path) > 0:
                 return True
         except (OSError, subprocess.TimeoutExpired):
@@ -1745,7 +1792,7 @@ def clipboard_sync(serial, on):
             raise AdbError("need_scrcpy")
         CLIPBOARDS[serial] = subprocess.Popen([exe, "-s", serial, "--no-video", "--no-audio", "--no-window"],
                                               env=dict(os.environ, ADB=ADB or "adb"),
-                                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **_sp_kw())
         time.sleep(1.5)
         if CLIPBOARDS[serial].poll() is not None:
             raise AdbError("Clipboard sharing could not start. Check that the phone is unlocked and USB debugging is on.")
@@ -1768,7 +1815,7 @@ def drop_files(serial, paths):
         p = os.path.abspath(str(p))
         if not os.path.exists(p):
             continue
-        name = clean_name(os.path.basename(p.rstrip("/")) or "file")
+        name = clean_name(os.path.basename(p.rstrip("/\\")) or "file")
         dest, n = os.path.join(folder, name), 2
         base, ext = os.path.splitext(name)
         while os.path.exists(dest):
@@ -1905,10 +1952,16 @@ def sync_public(p):
 
 def sync_create(serial, mac, phone, name="", auto=False):
     mac = os.path.abspath(os.path.expanduser(mac or ""))
-    home = os.path.expanduser("~")
+    home = os.path.abspath(os.path.expanduser("~"))
     if not os.path.isdir(mac):
-        raise AdbError("That folder on your Mac doesn't exist. Choose a folder that's already there.")
-    if mac in ("/", home) or mac.count("/") < 2 or mac.startswith(SYNC_VERSIONS):
+        raise AdbError(f"That folder on your {HOST_LABEL} doesn't exist. Choose a folder that's already there.")
+    parts = pathlib.PurePath(mac).parts
+    bad_root = os.path.normcase(mac) == os.path.normcase(home) or os.path.normcase(mac).startswith(os.path.normcase(SYNC_VERSIONS))
+    if IS_WIN:
+        bad_root = bad_root or len(parts) <= 1 or os.path.normcase(mac) == os.path.normcase(os.path.dirname(home))
+    else:
+        bad_root = bad_root or len(parts) < 3
+    if bad_root:
         raise AdbError("Choose a more specific folder than that. Syncing a whole home folder or disk isn't allowed.")
     phone = clean_path(phone or "")
     roots = storage_roots(serial)
@@ -1932,7 +1985,7 @@ def sync_manifest_path(pid):
 
 def sync_manifest_load(pid):
     try:
-        with open(sync_manifest_path(pid)) as f:
+        with open(sync_manifest_path(pid), encoding="utf-8") as f:
             d = json.load(f)
         return d.get("files", {})
     except (OSError, ValueError):
@@ -1942,7 +1995,7 @@ def sync_manifest_load(pid):
 def sync_manifest_save(pid, files):
     os.makedirs(SYNC_DIR, exist_ok=True)
     tmp = sync_manifest_path(pid) + ".tmp"
-    with open(tmp, "w") as f:
+    with open(tmp, "w", encoding="utf-8") as f:
         json.dump({"files": files, "at": int(time.time())}, f)
     os.replace(tmp, sync_manifest_path(pid))
 
@@ -2015,7 +2068,7 @@ def sync_plan(serial, pair):
         items.append({"op": op, "rel": rel, "size": size, **kw})
     for rel in sorted(set(mac) | set(phone) | set(man)):
         if rel in clash:
-            skipped.append({"rel": rel, "why": "Another file on the phone differs only by capital letters, which the Mac can't tell apart."})
+            skipped.append({"rel": rel, "why": f"Another file on the phone differs only by capital letters, which your {HOST_LABEL} can't tell apart."})
             continue
         m, p, b = mac.get(rel), phone.get(rel), man.get(rel)
         if m and p:
@@ -2292,7 +2345,7 @@ def thumb_file(serial, path, mtime, size, px):
     with _thumb_sem:
         fd, tmp = tempfile.mkstemp(suffix=os.path.splitext(path)[1])
         with os.fdopen(fd, "wb") as f:
-            r = subprocess.run([ADB, "-s", serial, "exec-out", f"cat {q(path)}"], stdout=f, stderr=subprocess.DEVNULL, timeout=120)
+            r = subprocess.run([ADB, "-s", serial, "exec-out", f"cat {q(path)}"], stdout=f, stderr=subprocess.DEVNULL, timeout=120, **_sp_kw())
         if r.returncode != 0 or os.path.getsize(tmp) == 0:
             os.unlink(tmp)
             raise AdbError("Couldn't read that image")
@@ -2369,7 +2422,7 @@ def backup_settings(serial):
     info = device_info(serial)
     model = (f"{info['manufacturer']} {info['model']}".strip() or "Phone").replace("/", "-")
     return hw, {"sources": conf.get("sources", ["Camera"]),
-                "dest": conf.get("dest", os.path.expanduser(f"~/Pictures/Cellar/{model}")),
+                "dest": conf.get("dest", os.path.normpath(os.path.expanduser(f"~/Pictures/Cellar/{model}"))),
                 "heic": conf.get("heic", False), "auto": conf.get("auto", False)}
 
 
@@ -2377,7 +2430,7 @@ def backup_save_settings(serial, data):
     hw = hw_id(serial)
     allowed = {c[0] for c in BACKUP_CANDIDATES}
     conf = {"sources": [s for s in data.get("sources", []) if s in allowed],
-            "dest": os.path.expanduser(str(data.get("dest") or "~/Pictures/Cellar")),
+            "dest": os.path.normpath(os.path.expanduser(str(data.get("dest") or "~/Pictures/Cellar"))),
             "heic": bool(data.get("heic")), "auto": bool(data.get("auto"))}
     update_cfg(lambda d: d.setdefault("backup", {}).__setitem__(hw, conf))
     return conf
@@ -2482,65 +2535,89 @@ def app_backup(serial, pkg):
 
 # ---------------------------------------------------------------- tools: adb + scrcpy downloads, mirroring
 
-TOOLS_DIR = os.path.join(SUPPORT_DIR, "tools")
-
-
 def download(url, dest):
     os.makedirs(os.path.dirname(dest), exist_ok=True)
-    r = subprocess.run(["curl", "-fsSL", "--retry", "2", "-o", dest, url], capture_output=True, timeout=600)
-    if r.returncode != 0:
-        raise AdbError("Download failed. Check your internet connection and try again.")
+    if shutil.which("curl"):
+        r = subprocess.run(["curl", "-fsSL", "--retry", "2", "-o", dest, url], capture_output=True, timeout=600, **_sp_kw())
+        if r.returncode == 0:
+            return
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "Cellar"})
+        with urllib.request.urlopen(req, timeout=120) as resp, open(dest, "wb") as f:
+            shutil.copyfileobj(resp, f)
+        return
+    except Exception:
+        pass
+    raise AdbError("Download failed. Check your internet connection and try again.")
 
 
 def install_adb():
     global ADB
     import zipfile
-    plat = "darwin" if IS_MAC else ("windows" if os.name == "nt" else "linux")
+    os.makedirs(TOOLS_DIR, exist_ok=True)
+    plat = "darwin" if IS_MAC else ("windows" if IS_WIN else "linux")
     tmp = os.path.join(TOOLS_DIR, "platform-tools.zip")
     download(f"https://dl.google.com/android/repository/platform-tools-latest-{plat}.zip", tmp)
     with zipfile.ZipFile(tmp) as z:
         z.extractall(TOOLS_DIR)
     os.unlink(tmp)
-    for n in ("adb", "fastboot"):
-        p = os.path.join(TOOLS_DIR, "platform-tools", n)
-        if os.path.exists(p):
-            os.chmod(p, 0o755)
+    if not IS_WIN:
+        for n in ("adb", "fastboot"):
+            p = os.path.join(TOOLS_DIR, "platform-tools", n)
+            if os.path.exists(p):
+                os.chmod(p, 0o755)
     ADB = find_adb()
     if ADB:
-        subprocess.run([ADB, "start-server"], capture_output=True)
+        subprocess.run([ADB, "start-server"], capture_output=True, **_sp_kw())
     return {"adb": ADB}
 
 
 def find_scrcpy():
-    cands = [shutil.which("scrcpy"), "/opt/homebrew/bin/scrcpy", "/usr/local/bin/scrcpy"]
+    name = "scrcpy.exe" if IS_WIN else "scrcpy"
+    cands = [shutil.which("scrcpy")]
+    if not IS_WIN:
+        cands += ["/opt/homebrew/bin/scrcpy", "/usr/local/bin/scrcpy"]
     for root, _, files in os.walk(os.path.join(TOOLS_DIR, "scrcpy")) if os.path.isdir(os.path.join(TOOLS_DIR, "scrcpy")) else []:
-        if "scrcpy" in files:
-            cands.append(os.path.join(root, "scrcpy"))
-    return next((c for c in cands if c and os.path.isfile(c) and os.access(c, os.X_OK)), None)
+        if name in files:
+            cands.append(os.path.join(root, name))
+    return next((c for c in cands if c and os.path.isfile(c) and (IS_WIN or os.access(c, os.X_OK))), None)
 
 
 def install_scrcpy():
     import platform
     import tarfile
-    arch = "aarch64" if platform.machine() in ("arm64", "aarch64") else "x86_64"
+    import zipfile
+    os.makedirs(TOOLS_DIR, exist_ok=True)
+    arch = "aarch64" if platform.machine().lower() in ("arm64", "aarch64") else "x86_64"
     fd, meta = tempfile.mkstemp()
     os.close(fd)
     download("https://api.github.com/repos/Genymobile/scrcpy/releases/latest", meta)
-    with open(meta) as f:
+    with open(meta, encoding="utf-8") as f:
         rel = json.load(f)
     os.unlink(meta)
-    osname = "macos" if IS_MAC else "linux"
-    asset = next((a for a in rel.get("assets", []) if osname in a["name"] and arch in a["name"] and a["name"].endswith(".tar.gz")), None)
+    assets = rel.get("assets", [])
+    if IS_WIN:
+        asset = (next((a for a in assets if "win64" in a["name"] and a["name"].endswith(".zip")), None)
+                 or next((a for a in assets if "win32" in a["name"] and a["name"].endswith(".zip")), None))
+    else:
+        osname = "macos" if IS_MAC else "linux"
+        asset = next((a for a in assets if osname in a["name"] and arch in a["name"] and a["name"].endswith(".tar.gz")), None)
     if not asset:
-        raise AdbError("No ready-made scrcpy for this Mac. Install it with:  brew install scrcpy")
+        msg = "No ready-made scrcpy for this Mac. Install it with:  brew install scrcpy" if IS_MAC else f"No ready-made scrcpy for this {HOST_LABEL}."
+        raise AdbError(msg)
     tmp = os.path.join(TOOLS_DIR, asset["name"])
     download(asset["browser_download_url"], tmp)
-    shutil.rmtree(os.path.join(TOOLS_DIR, "scrcpy"), ignore_errors=True)
-    with tarfile.open(tmp) as t:
-        t.extractall(os.path.join(TOOLS_DIR, "scrcpy"))
+    sc_dir = os.path.join(TOOLS_DIR, "scrcpy")
+    shutil.rmtree(sc_dir, ignore_errors=True)
+    if tmp.endswith(".zip"):
+        with zipfile.ZipFile(tmp) as z:
+            z.extractall(sc_dir)
+    else:
+        with tarfile.open(tmp) as t:
+            t.extractall(sc_dir)
     os.unlink(tmp)
     if IS_MAC:
-        subprocess.run(["xattr", "-dr", "com.apple.quarantine", os.path.join(TOOLS_DIR, "scrcpy")], capture_output=True)
+        subprocess.run(["xattr", "-dr", "com.apple.quarantine", sc_dir], capture_output=True)
     exe = find_scrcpy()
     if not exe:
         raise AdbError("scrcpy downloaded but couldn't be started.")
@@ -2556,7 +2633,7 @@ _scrcpy_ver = {}
 def scrcpy_version(exe):
     if exe not in _scrcpy_ver:
         try:
-            out = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=10).stdout
+            out = subprocess.run([exe, "--version"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10, **_sp_kw()).stdout
             m = re.search(r"scrcpy\s+(\d+)\.(\d+)", out)
             _scrcpy_ver[exe] = (int(m.group(1)), int(m.group(2))) if m else None
         except (OSError, subprocess.TimeoutExpired):
@@ -2578,7 +2655,8 @@ def build_mirror_cmd(exe, serial, opts, info, version):
         if android_major(info.get("android")) < 12:
             raise AdbError(f"Phone camera needs Android 12 or newer. This phone has Android {info.get('android') or 'unknown'}.")
         if version is not None and version < (2, 2):
-            raise AdbError("Your copy of scrcpy is too old for the camera (it needs 2.2 or newer). Update it with “brew upgrade scrcpy”, then try again.")
+            tip = "Update it with “brew upgrade scrcpy”, then try again." if IS_MAC else "Update scrcpy to 2.2 or newer, then try again."
+            raise AdbError("Your copy of scrcpy is too old for the camera (it needs 2.2 or newer). " + tip)
         facing = opts.get("facing") if opts.get("facing") in ("front", "back", "external") else "back"
         cmd += ["--video-source=camera", f"--camera-facing={facing}", "--no-control", "--window-title", f"{name} camera ({facing})"]
         # scrcpy sends the camera picture as the sensor sees it, and phone sensors sit sideways (back 90°, front 270°),
@@ -2666,8 +2744,36 @@ def _jxa(code):
         return ""
 
 
+def _win_find_window(pid):
+    import ctypes
+    from ctypes import wintypes
+    u32 = ctypes.windll.user32
+    found = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def cb(hwnd, _):
+        wpid = wintypes.DWORD()
+        u32.GetWindowThreadProcessId(hwnd, ctypes.byref(wpid))
+        if wpid.value == pid and u32.IsWindowVisible(hwnd):
+            rc = wintypes.RECT()
+            if u32.GetWindowRect(hwnd, ctypes.byref(rc)):
+                w, h = rc.right - rc.left, rc.bottom - rc.top
+                if w > 0 and h > 0:
+                    found.append((w * h, hwnd, (rc.left, rc.top, w, h)))
+        return True
+
+    u32.EnumWindows(cb, 0)
+    return max(found, key=lambda x: x[0]) if found else None
+
+
 def _window_box(pid):
-    """(x, y, width, height) of the window of this process on the Mac screen, or None. macOS only, no permission needed."""
+    """(x, y, width, height) of the window of this process on screen, or None."""
+    if IS_WIN:
+        try:
+            hit = _win_find_window(int(pid))
+            return hit[2] if hit else None
+        except Exception:
+            return None
     if sys.platform != "darwin":
         return None
     try:
@@ -2679,6 +2785,19 @@ def _window_box(pid):
 
 
 def _bring_front(pid):
+    if IS_WIN:
+        try:
+            import ctypes
+            u32 = ctypes.windll.user32
+            hit = _win_find_window(int(pid))
+            if hit:
+                hwnd = hit[1]
+                if u32.IsIconic(hwnd):
+                    u32.ShowWindow(hwnd, 9)
+                u32.SetForegroundWindow(hwnd)
+        except Exception:
+            pass
+        return
     # Asking System Events works where NSRunningApplication.activate does not (macOS 14+ ignores it from a background process).
     if sys.platform == "darwin":
         try:
@@ -2741,7 +2860,7 @@ def _watch_tilt(serial, opts, exe, env, version):
             cmd = build_mirror_cmd(exe, serial, o, device_info(serial), version)
         except AdbError:
             return
-        new = subprocess.Popen(cmd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        new = subprocess.Popen(cmd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **_sp_kw())
         MIRRORS[serial] = new
         for _ in range(40):        # bring the new window to the front once it exists
             time.sleep(0.15)
@@ -2764,7 +2883,7 @@ def start_mirror(serial, opts):
     if opts.get("source") == "camera" and "tilt" not in opts:
         opts = dict(opts, tilt=phone_tilt(serial) or 0)
     cmd = build_mirror_cmd(exe, serial, opts, device_info(serial), version)
-    MIRRORS[serial] = subprocess.Popen(cmd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    MIRRORS[serial] = subprocess.Popen(cmd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **_sp_kw())
     if opts.get("source") == "camera":
         threading.Thread(target=_watch_tilt, args=(serial, opts, exe, env, version), daemon=True).start()
         threading.Thread(target=_front_when_shown, args=(MIRRORS[serial],), daemon=True).start()
@@ -2972,7 +3091,7 @@ def on_connect(serial):
 
 
 def open_on_mac(serial, path):
-    """Open a phone file in its Mac app; changes you save are copied back to the phone."""
+    """Open a phone file in its desktop app; changes you save are copied back to the phone."""
     import hashlib
     folder = os.path.join(CACHE_DIR, "open", hashlib.sha1(f"{serial}|{path}".encode()).hexdigest()[:12])
     os.makedirs(folder, exist_ok=True)
@@ -2981,6 +3100,8 @@ def open_on_mac(serial, path):
     adb(serial, "pull", "-a", path, local, timeout=3600)
     if IS_MAC:
         subprocess.Popen(["open", local])
+    elif IS_WIN:
+        os.startfile(local)
     start_mtime = os.path.getmtime(local)
 
     def watch():
@@ -3506,12 +3627,18 @@ class Handler(DavMixin, BaseHTTPRequestHandler):
             if method == "POST" and u.path == "/api/pull":
                 return self.send_json({"saved": pull_to_mac(s, arg("path"), arg("into"))})
             if method == "POST" and u.path == "/api/reveal":
-                target = arg("path") or SAVE_DIR
-                if not os.path.abspath(target).startswith(SAVE_DIR):
+                target = os.path.abspath(arg("path") or SAVE_DIR)
+                if not os.path.normcase(target).startswith(os.path.normcase(SAVE_DIR)):
                     target = SAVE_DIR
                 os.makedirs(SAVE_DIR, exist_ok=True)
-                if sys.platform == "darwin":
+                if IS_MAC:
                     subprocess.Popen(["open", "-R", target])
+                elif IS_WIN:
+                    norm = os.path.normpath(target)
+                    if os.path.isfile(norm):
+                        subprocess.Popen(["explorer", f"/select,{norm}"])
+                    else:
+                        subprocess.Popen(["explorer", norm])
                 return self.send_json({"ok": True})
             if method == "POST" and u.path == "/api/wifi/enable":
                 return self.send_json({"address": wifi_enable(s)})
@@ -3614,7 +3741,7 @@ class Handler(DavMixin, BaseHTTPRequestHandler):
                 items = [{"path": clean_path(i["path"]), "as": i.get("as") or None, "policy": i.get("policy", "new")} for i in d.get("items", [])]
                 if not items:
                     raise AdbError("Nothing to save")
-                title = d.get("title") or (f"Save {len(items)} items to Mac" if len(items) > 1 else f"Save “{posixpath.basename(items[0]['path'])}”")
+                title = d.get("title") or (f"Save {len(items)} items to {HOST_LABEL}" if len(items) > 1 else f"Save “{posixpath.basename(items[0]['path'])}”")
                 j = new_job("pull", s, title, {"dest": dest, "items": items})
             elif kind == "push":
                 roots = [{"name": r["name"], "as": r.get("as") or r["name"], "policy": r.get("policy", "new")} for r in d.get("roots", [])]
@@ -3799,12 +3926,23 @@ class Handler(DavMixin, BaseHTTPRequestHandler):
             j = backup_start(s)
             self.send_json(public_job(j) if j else {"nothing": True})
         elif R == ("POST", "/api/pickfolder"):
-            if not IS_MAC:
-                raise AdbError("Folder picker needs macOS")
-            prompt = re.sub(r'["\\]', "", (arg("prompt") or "Choose where Cellar saves backups"))[:80]
-            r = subprocess.run(["osascript", "-e", f'POSIX path of (choose folder with prompt "{prompt}")'],
-                               capture_output=True, text=True, timeout=600)
-            self.send_json({"path": r.stdout.strip().rstrip("/")} if r.returncode == 0 else {"cancelled": True})
+            if IS_MAC:
+                prompt = re.sub(r'["\\]', "", (arg("prompt") or "Choose where Cellar saves backups"))[:80]
+                r = subprocess.run(["osascript", "-e", f'POSIX path of (choose folder with prompt "{prompt}")'],
+                                   capture_output=True, text=True, timeout=600)
+                self.send_json({"path": r.stdout.strip().rstrip("/")} if r.returncode == 0 else {"cancelled": True})
+            elif IS_WIN:
+                prompt = re.sub(r"[\"'`$\\]", "", (arg("prompt") or "Choose where Cellar saves backups"))[:80]
+                ps = ("Add-Type -AssemblyName System.Windows.Forms; "
+                      "$f = New-Object System.Windows.Forms.FolderBrowserDialog; "
+                      f"$f.Description = '{prompt}'; $f.ShowNewFolderButton = $true; "
+                      "if ($f.ShowDialog() -eq 'OK') { [Console]::Out.Write($f.SelectedPath) }")
+                r = subprocess.run(["powershell", "-NoProfile", "-STA", "-Command", ps],
+                                   capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600, **_sp_kw())
+                picked = r.stdout.strip()
+                self.send_json({"path": picked} if r.returncode == 0 and picked else {"cancelled": True})
+            else:
+                raise AdbError("Folder picker needs macOS or Windows")
         elif R == ("GET", "/api/apps"):
             self.send_json(list_apps(s))
         elif R == ("POST", "/api/apps/backup"):
@@ -3819,7 +3957,7 @@ class Handler(DavMixin, BaseHTTPRequestHandler):
             self.send_json({"ok": True})
         elif R == ("GET", "/api/tools"):
             exe = find_scrcpy()
-            self.send_json({"adb": ADB, "scrcpy": exe, "scrcpy_version": list(scrcpy_version(exe) or []) if exe else None, "mac": IS_MAC})
+            self.send_json({"adb": ADB, "scrcpy": exe, "scrcpy_version": list(scrcpy_version(exe) or []) if exe else None, "mac": IS_MAC, "win": IS_WIN})
         elif R == ("POST", "/api/tools/install"):
             tool = arg("tool")
             self.send_json(install_adb() if tool == "adb" else install_scrcpy())
@@ -3836,7 +3974,7 @@ class Handler(DavMixin, BaseHTTPRequestHandler):
             self.send_json({"ok": True})
         elif R == ("GET", "/api/finder"):
             vol = dav_volume_name(s) if s else ""
-            self.send_json({"mounted": bool(s and finder_mountpoint(vol)), "volume": vol, "mac": IS_MAC,
+            self.send_json({"mounted": bool(s and finder_mountpoint(vol)), "volume": vol, "mac": IS_MAC, "win": IS_WIN,
                             "url": f"http://127.0.0.1:{SERVER_PORT[0]}/dav/{urllib.parse.quote(vol)}/"})
         elif R == ("POST", "/api/finder/mount"):
             self.send_json(finder_mount(s))
@@ -3844,6 +3982,9 @@ class Handler(DavMixin, BaseHTTPRequestHandler):
             self.send_json(finder_unmount(s))
         elif R == ("POST", "/api/openmac"):
             self.send_json(open_on_mac(s, clean_path(arg("path"))))
+        elif R == ("POST", "/api/shutdown"):
+            self.send_json({"ok": True})
+            threading.Thread(target=shutdown, daemon=True).start()
         else:
             return False
         return True
@@ -3877,7 +4018,7 @@ class Handler(DavMixin, BaseHTTPRequestHandler):
         else:
             cmd = f"tail -c +{start + 1} {q} | head -c {length}"
         proc = subprocess.Popen([ADB, "-s", serial, "exec-out", cmd],
-                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **_sp_kw())
         try:
             self.send_response(status)
             ctype = mimetypes.guess_type(path)[0] or "application/octet-stream"
@@ -3921,8 +4062,17 @@ class Handler(DavMixin, BaseHTTPRequestHandler):
 
 
 def watch_parent(pid):
-    # Started by the Mac app: exit when the app is gone, even if it was force-quit and never
-    # got to stop us. Otherwise this server would keep port 8765 and serve old code to the next launch.
+    # Started by the desktop wrapper: exit when the wrapper is gone, even if it was force-quit.
+    if IS_WIN:
+        import ctypes
+        k32 = ctypes.windll.kernel32
+        h = k32.OpenProcess(0x00100000, False, int(pid))  # SYNCHRONIZE
+        if not h:
+            shutdown()
+        while True:
+            if k32.WaitForSingleObject(h, 2000) == 0:  # WAIT_OBJECT_0: parent exited
+                k32.CloseHandle(h)
+                shutdown()
     while True:
         time.sleep(2)
         if os.getppid() != pid:
@@ -3979,12 +4129,12 @@ def main():
     if not ADB:
         print("  ! Android tools (adb) not found. Cellar can download them for you from its window.")
     else:
-        if parent.isdigit():
+        if parent.isdigit() and IS_MAC:
             # Started by the Mac app: restart adb so it runs under this app. macOS gives Local Network
             # access per app (and per build), and adb inherits it from whoever started it; an adb left
             # running by an earlier Cellar can't reach phones on the Wi-Fi ("No route to host").
             subprocess.run([ADB, "kill-server"], capture_output=True, timeout=10)
-        subprocess.run([ADB, "start-server"], capture_output=True)
+        subprocess.run([ADB, "start-server"], capture_output=True, **_sp_kw())
     print("  Files you save go to " + SAVE_DIR)
     print("  Press Ctrl+C to quit.\n")
     if not os.environ.get("CELLAR_NO_BROWSER"):

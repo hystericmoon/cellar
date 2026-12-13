@@ -13,3 +13,5 @@ Cellar.app/
 .DS_Store
 PROGRESS.md
 linkedin/
+windows/bin/
+windows/obj/
