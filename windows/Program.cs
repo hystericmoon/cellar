@@ -110,7 +110,7 @@ namespace Cellar
             menu = new ContextMenuStrip();
             menu.Opening += (s, e) => BuildMenu();
             uiHost = new Control();
-            var _ = uiHost.Handle; // Force handle creation on the STA UI thread for early marshaling.
+            uiHost.CreateControl(); // Force handle creation on the STA UI thread for early marshaling.
 
             tray = new NotifyIcon
             {

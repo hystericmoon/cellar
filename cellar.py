@@ -2655,7 +2655,7 @@ def build_mirror_cmd(exe, serial, opts, info, version):
         if android_major(info.get("android")) < 12:
             raise AdbError(f"Phone camera needs Android 12 or newer. This phone has Android {info.get('android') or 'unknown'}.")
         if version is not None and version < (2, 2):
-            tip = "Update it with “brew upgrade scrcpy”, then try again." if IS_MAC else "Update scrcpy to 2.2 or newer, then try again."
+            tip = "Update scrcpy to 2.2 or newer, then try again." if IS_WIN else "Update it with “brew upgrade scrcpy”, then try again."
             raise AdbError("Your copy of scrcpy is too old for the camera (it needs 2.2 or newer). " + tip)
         facing = opts.get("facing") if opts.get("facing") in ("front", "back", "external") else "back"
         cmd += ["--video-source=camera", f"--camera-facing={facing}", "--no-control", "--window-title", f"{name} camera ({facing})"]
