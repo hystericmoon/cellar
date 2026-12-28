@@ -6,7 +6,7 @@
 </p>
 
 <p align="center"><b>Your Android phone, on your Mac.</b><br>
-<a href="https://hystericmoon.github.io/cellar/">Website</a> · <a href="https://github.com/hystericmoon/cellar/releases/latest">Download</a> · <a href="brand/BRAND.md">Brand</a></p>
+<a href="https://cellar.hahostudio.id/">Website</a> · <a href="https://github.com/hystericmoon/cellar/releases/latest">Download</a> · <a href="brand/BRAND.md">Brand</a></p>
 
 
 Browse, preview, copy, move and back up files, by cable or Wi-Fi.
